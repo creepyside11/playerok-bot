@@ -117,9 +117,10 @@ function image(src, alt = "") {
   return `<img loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${safe(src)}" alt="${safe(alt)}">`;
 }
 
-function avatar(name, src) {
+function avatar(name, src, extra = "") {
   const letters = String(name || "?").slice(0, 2).toUpperCase();
-  return `<span class="avatar" aria-hidden="true">${src ? image(src) : safe(letters)}</span>`;
+  return `<span class="avatar ${extra}" aria-hidden="true"><span class="avatar-initials">${safe(letters)}</span>
+    ${src ? `<img loading="eager" decoding="async" referrerpolicy="no-referrer" src="${safe(src)}" alt="">` : ""}</span>`;
 }
 
 function brand() {
@@ -450,11 +451,15 @@ function eventCard(message) {
 function bubble(message) {
   if (message.systemEvent) return eventCard(message);
   const system = Boolean(message.event && !message.author);
-  return `<article class="bubble ${system ? "system" : message.mine ? "mine" : ""}">
+  const content = `<article class="bubble ${system ? "system" : message.mine ? "mine" : ""}">
     ${message.text ? `<p>${safe(message.text)}</p>` : ""}
     ${(message.images || []).map((src) => image(src, "Вложение Playerok")).join("")}
     ${!message.text && !message.images?.length ? "<p>Событие Playerok</p>" : ""}
     <time>${dateTime(message.time, true)}</time></article>`;
+  if (system || (!message.author && !message.mine)) return content;
+  const photo = message.avatar || (message.mine ? currentAccount?.avatar : chatHistory?.chat?.avatar);
+  const name = message.author || (message.mine ? currentAccount?.username : chatHistory?.chat?.title);
+  return `<div class="message-line ${message.mine ? "mine" : ""}">${avatar(name, photo, "message-avatar")}${content}</div>`;
 }
 
 function thread() {
@@ -605,7 +610,7 @@ function accounts() {
       <section>${title("Подключённые аккаунты")}
         <div class="panel">${bootstrap.accounts.map((account) =>
           `<button class="row-button" data-action="selectAccount" data-value="${safe(account.id)}">
-          ${avatar(account.username)}<span class="row-text"><strong>@${safe(account.username)}</strong></span>
+          ${avatar(account.username, account.avatar)}<span class="row-text"><strong>@${safe(account.username)}</strong></span>
           ${account.id === currentAccount.id ? '<span class="status green">Активный</span>' : icon("right", "caret")}</button>`
         ).join("")}</div>
       </section>
@@ -641,7 +646,7 @@ function render() {
       <div class="topbar">${brand()}<span class="topbar-label">Панель продавца</span><div class="top-actions">
       ${currentAccount && tab !== "overview" ? `<button class="account-pill balance-pill" data-action="balance" aria-label="Баланс" title="Баланс">${icon("wallet")}<span>${latestBalance === null ? "Баланс" : rubles(latestBalance.available)}</span></button>` : ""}
       ${refreshButton()}
-      <button class="account-pill" data-action="selectDrawer" title="Выбрать аккаунт">${avatar(accountName)}
+      <button class="account-pill" data-action="selectDrawer" title="Выбрать аккаунт">${avatar(accountName, currentAccount?.avatar)}
         <span class="account-name">${safe(currentAccount ? `@${accountName}` : accountName)}</span>${icon("down")}</button>
       </div></div><div class="content ${tab === "chats" ? `chats-content ${currentChat ? "in-thread" : ""}` : ""}">
       ${content}
@@ -690,7 +695,10 @@ async function loadPanel({ fresh = false } = {}) {
     if (sequence !== panelSequence) return null;
     panel = result;
     if (result.partial) outcome = "partial";
-    if (tab === "overview") latestBalance = result.balanceDetails || null;
+    if (tab === "overview") {
+      latestBalance = result.balanceDetails || null;
+      if (Object.hasOwn(result, "profileAvatar")) currentAccount.avatar = result.profileAvatar;
+    }
   } catch (error) {
     if (sequence !== panelSequence) return null;
     panel = null;
@@ -841,7 +849,7 @@ function switchDrawer() {
   if (!bootstrap?.accounts.length) return;
   showDrawer("Аккаунты Playerok", `<div class="panel">${bootstrap.accounts.map((account) =>
     `<button class="row-button" data-action="selectAccount" data-value="${safe(account.id)}">
-     ${avatar(account.username)}<span class="row-text"><strong>@${safe(account.username)}</strong></span>
+     ${avatar(account.username, account.avatar)}<span class="row-text"><strong>@${safe(account.username)}</strong></span>
      ${account.id === currentAccount.id ? icon("check") : icon("right", "caret")}</button>`
   ).join("")}</div>`);
 }
@@ -851,7 +859,8 @@ async function chooseAccount(id, trigger) {
   if (!account) return;
   trigger.disabled = true;
   try {
-    await request(`/api/accounts/${encodeURIComponent(id)}/active`, { method: "PATCH" });
+    const selected = await request(`/api/accounts/${encodeURIComponent(id)}/active`, { method: "PATCH" });
+    if (Object.hasOwn(selected, "avatar")) account.avatar = selected.avatar;
     currentAccount = account;
     latestBalance = null;
     drawer.close();
@@ -869,7 +878,7 @@ function dealDrawer(id) {
   showDrawer(deal.item?.name || "Сделка", `<div class="detail-rows">
     <div><span>Сумма</span><strong>${rubles(deal.amount)}</strong></div>
     <div><span>Статус</span>${status(deal.status)}</div>
-    <div><span>Покупатель</span><strong>${safe(deal.buyer ? `@${deal.buyer}` : "—")}</strong></div>
+    <div><span>Покупатель</span><strong class="buyer-profile">${deal.buyer ? avatar(deal.buyer, deal.buyerAvatar, "buyer-avatar") : ""}${safe(deal.buyer ? `@${deal.buyer}` : "—")}</strong></div>
     <div><span>Создана</span><strong>${dateTime(deal.time, true) || "—"}</strong></div></div>
     <div class="detail-buttons">${deal.chatId ? button("Перейти в чат", "dealChat", { value: deal.chatId, glyph: "chat", variant: "primary" }) : ""}
     ${deal.item?.slug ? button("Открыть лот", "listing", { value: deal.item.slug, glyph: "external" }) : ""}
@@ -2050,6 +2059,13 @@ function listingLink(slug) {
   if (telegram?.openLink) telegram.openLink(url);
   else window.open(url, "_blank", "noopener,noreferrer");
 }
+
+// Use a delegated capture listener so failed or blocked photos are replaced
+// by initials even after a panel is rendered again.
+document.addEventListener("error", (event) => {
+  const target = event.target;
+  if (target instanceof HTMLImageElement && target.closest(".avatar")) target.hidden = true;
+}, true);
 
 document.addEventListener("change", (event) => {
   const target = event.target;

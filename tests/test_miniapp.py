@@ -79,8 +79,8 @@ async def test_portal_uses_owned_accounts_shared_plugin_state_and_chats(tmp_path
         )
         plugins.plugins[plugin.id] = plugin
 
-        buyer = NS(id="buyer", username="buyer", avatar_url=None)
-        seller = NS(id=own.playerok_user_id, username=own.username)
+        buyer = NS(id="buyer", username="buyer", avatar_url="https://c4ff76d3-4b2c-44ab-8aa4-50f756d57464.selcdn.net/buyer.webp")
+        seller = NS(id=own.playerok_user_id, username=own.username, avatar_url="https://cdn.playerok.com/seller.webp")
         incoming = NS(id="msg-1", text="Купил товар", user=buyer, images=[], file=None, created_at=None)
         reply = NS(id="msg-2", text="Ответ", user=seller, images=[], file=None, created_at=None)
         payment = NS(id="msg-3", text="{ITEM_PAID}", user=None, images=[], created_at=None,
@@ -96,9 +96,15 @@ async def test_portal_uses_owned_accounts_shared_plugin_state_and_chats(tmp_path
         page_info = NS(has_next_page=True, end_cursor="older-page")
         pok = AsyncMock()
         pok.get_chats.return_value = NS(chats=[chat], page_info=page_info, total_count=1)
+        pok.balance.return_value = {"available": 42}
+        pok.get_deals.return_value = NS(deals=[])
+        pok.account = NS(unread_chats_counter=1, profile=NS(avatar_url=seller.avatar_url))
         pok.send_message.return_value = reply
 
-        async def call(operation, chat_id, **kwargs):
+        async def call(operation, chat_id=None, **kwargs):
+            if operation == "get_user":
+                assert kwargs["id"] == own.playerok_user_id
+                return seller
             if operation == "get_chat":
                 return chat if chat_id == "thread" else elsewhere
             if operation == "get_chat_messages":
@@ -120,7 +126,8 @@ async def test_portal_uses_owned_accounts_shared_plugin_state_and_chats(tmp_path
             unauthorized = await client.get("/api/bootstrap")
             assert unauthorized.status == 401
             bootstrap = await client.get("/api/bootstrap", headers=authorize())
-            assert (await bootstrap.json())["accounts"] == [{"id": str(own.id), "username": own.username}]
+            assert (await bootstrap.json())["accounts"] == [{"id": str(own.id), "username": own.username, "avatar": None}]
+            assert "https://c4ff76d3-4b2c-44ab-8aa4-50f756d57464.selcdn.net" in index.headers["Content-Security-Policy"]
             assert bootstrap.headers["Cache-Control"] == "no-store"
 
             base = f"/api/accounts/{own.id}"
@@ -136,11 +143,20 @@ async def test_portal_uses_owned_accounts_shared_plugin_state_and_chats(tmp_path
             response = await client.get(f"{base}/chats", headers=authorize())
             chat_data = (await response.json())["items"][0]
             assert chat_data["canReply"] is True
+            assert chat_data["avatar"] == buyer.avatar_url
+            overview = await client.get(f"{base}/overview", headers=authorize())
+            assert (await overview.json())["profileAvatar"] == seller.avatar_url
+            refreshed = await client.get("/api/bootstrap", headers=authorize())
+            assert (await refreshed.json())["accounts"][0]["avatar"] == seller.avatar_url
+            foreign_bootstrap = await client.get("/api/bootstrap", headers=authorize(102))
+            assert (await foreign_bootstrap.json())["accounts"][0]["avatar"] is None
             assert chat_data["last"]["systemEvent"]["title"] == "Сделка завершена"
             thread = await client.get(f"{base}/chats/thread", headers=authorize())
             history = await thread.json()
             assert history["cursor"] == "older-page"
             assert history["items"][0]["text"] == "Купил товар"
+            assert history["items"][0]["avatar"] == buyer.avatar_url
+            assert history["chat"]["avatar"] == buyer.avatar_url
             assert history["items"][1]["systemEvent"]["tone"] == "paid"
             assert history["items"][1]["item"]["price"] == "125"
             assert history["items"][1]["item"]["cover"] == "https://cdn.playerok.com/lot.webp"
@@ -150,7 +166,9 @@ async def test_portal_uses_owned_accounts_shared_plugin_state_and_chats(tmp_path
             assert history["items"][3]["item"]["price"] == "125"
             response = await client.post(f"{base}/chats/thread/reply", headers=authorize(), json={"text": "Ответ"})
             assert response.status == 201
-            assert (await response.json())["mine"] is True
+            sent = await response.json()
+            assert sent["mine"] is True
+            assert sent["avatar"] == seller.avatar_url
             pok.send_message.assert_awaited_once_with("thread", "Ответ", mark_chat_as_read=False)
 
             saved = await client.patch(f"{base}/plugins/example", headers=authorize(), json={

@@ -50,13 +50,17 @@ STATIC_DIR = Path(__file__).with_name("miniapp_static")
 MAX_AUTH_AGE = 12 * 60 * 60
 PAGE_SIZE = 20
 PUBLICATION_QUOTE_TTL = 5 * 60
+PROFILE_AVATAR_TTL = 5 * 60
 CHAT_TYPES = {kind.name: kind for kind in ChatTypes}
 SECRET_KEY = re.compile(r"token|secret|password|passwd|apikey|apihash|cookie|session|proxy|privatekey|goldenkey|accesskey|authorization|credentials")
 NOTIFICATIONS = DEFAULT_SETTINGS["notifications"]
+# Playerok serves public media from its own domain and this specific Selectel CDN.
+# Do not allow the entire shared selcdn.net domain.
+MEDIA_CDN = "c4ff76d3-4b2c-44ab-8aa4-50f756d57464.selcdn.net"
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; "
-        "img-src 'self' https://playerok.com https://*.playerok.com; connect-src 'self'; "
+        f"img-src 'self' https://playerok.com https://*.playerok.com https://{MEDIA_CDN}; connect-src 'self'; "
         "base-uri 'none'; form-action 'none'; object-src 'none'; "
         "frame-ancestors 'self' https://telegram.org https://*.telegram.org"
     ),
@@ -102,19 +106,27 @@ def status_name(value: Any) -> str:
 def media_url(url: Any) -> str | None:
     if not isinstance(url, str):
         return None
+    url = url.strip()
+    if not url or "\\" in url or any(ord(char) < 32 or ord(char) == 127 for char in url):
+        return None
+    if url.startswith("//"):
+        url = "https:" + url
+    elif url.startswith("/"):
+        url = "https://playerok.com" + url
     try:
         parsed = urlsplit(url)
         hostname = parsed.hostname or ""
-        if (parsed.scheme == "https" and not parsed.username
-                and (hostname == "playerok.com" or hostname.endswith(".playerok.com"))):
+        if (parsed.scheme == "https" and parsed.username is None and parsed.password is None
+                and parsed.port in (None, 443)
+                and (hostname == "playerok.com" or hostname.endswith(".playerok.com") or hostname == MEDIA_CDN)):
             return url
     except ValueError:
         pass
     return None
 
 
-def account_json(account: PlayerokAccount) -> dict[str, str]:
-    return {"id": str(account.id), "username": account.username}
+def account_json(account: PlayerokAccount, avatar: Any = None) -> dict[str, str | None]:
+    return {"id": str(account.id), "username": account.username, "avatar": media_url(avatar)}
 
 
 # Events can arrive as an enum, a new/unknown API event, or a text placeholder.
@@ -252,6 +264,7 @@ def message_json(message: Any, own_id: str, chat_deals: Any = ()) -> dict[str, A
         "id": str(message.id),
         "text": message.text or "",
         "author": getattr(author, "username", None),
+        "avatar": media_url(getattr(author, "avatar_url", None)),
         "mine": str(getattr(author, "id", "") or "") == own_id,
         "event": status_name(getattr(message, "event", None)),
         "systemEvent": event,
@@ -328,6 +341,7 @@ def deal_json(deal: Any) -> dict[str, Any]:
         "id": str(deal.id),
         "item": listing_json(item) if item else None,
         "buyer": getattr(buyer, "username", None),
+        "buyerAvatar": media_url(getattr(buyer, "avatar_url", None)),
         "status": status_name(deal.status),
         "time": getattr(deal, "created_at", None),
         "amount": value if value is not None else getattr(item, "price", None),
@@ -409,6 +423,7 @@ class MiniApp:
         self.withdrawal_cooldowns: dict[str, float] = {}
         self.listing_locks: dict[str, asyncio.Lock] = {}
         self.publication_quotes: dict[tuple[str, str], dict[str, Any]] = {}
+        self.profile_avatars: dict[tuple[str, str], tuple[float, str | None]] = {}
 
     @web.middleware
     async def middleware(self, request: web.Request, handler: Any) -> web.StreamResponse:
@@ -464,6 +479,36 @@ class MiniApp:
             raise web.HTTPNotFound(reason="Аккаунт не найден.")
         return account
 
+    @staticmethod
+    def profile_avatar_key(account: PlayerokAccount) -> tuple[str, str]:
+        return str(account.id), account.playerok_user_id
+
+    def account_summary(self, account: PlayerokAccount) -> dict[str, str | None]:
+        cached = self.profile_avatars.get(self.profile_avatar_key(account))
+        return account_json(account, cached[1] if cached else None)
+
+    async def profile_avatar(self, account: PlayerokAccount, client: Any) -> str | None:
+        # Read only the currently authenticated, selected account's public
+        # profile. No extra calls for all other accounts during bootstrap.
+        key = self.profile_avatar_key(account)
+        cached = self.profile_avatars.get(key)
+        now = time.monotonic()
+        if cached and now - cached[0] < PROFILE_AVATAR_TTL:
+            return cached[1]
+        native = getattr(getattr(client, "account", None), "profile", None)
+        avatar = cached[1] if cached else media_url(getattr(native, "avatar_url", None))
+        try:
+            profile = await client.call("get_user", id=account.playerok_user_id)
+            if profile is not None:
+                avatar = media_url(getattr(profile, "avatar_url", None))
+        except Exception:
+            pass
+        # Keep the cache bounded on long-running, multi-account deployments.
+        if len(self.profile_avatars) >= 512 and key not in self.profile_avatars:
+            self.profile_avatars.pop(next(iter(self.profile_avatars)))
+        self.profile_avatars[key] = (now, avatar)
+        return avatar
+
     async def bootstrap(self, request: web.Request) -> web.Response:
         identity = request[TELEGRAM_USER]
         async with self.db() as session:
@@ -482,7 +527,7 @@ class MiniApp:
         return web.json_response({
             "name": str(identity.get("first_name") or "Продавец")[:80],
             "botUsername": bot_name,
-            "accounts": [account_json(row) for row in accounts],
+            "accounts": [self.account_summary(row) for row in accounts],
             "activeAccountId": str(active.id) if active else None,
         })
 
@@ -492,21 +537,23 @@ class MiniApp:
             user = await session.get(TelegramUser, account.tg_user_id)
             user.active_account_id = account.id
             await session.commit()
-        return web.json_response(account_json(account))
+        return web.json_response(self.account_summary(account))
 
     async def overview(self, request: web.Request) -> web.Response:
         account = await self.account(request)
         client = await self.gateway.get_client(account)
-        balance, lots, deals, enabled = await asyncio.gather(
+        balance, lots, deals, enabled, avatar = await asyncio.gather(
             client.balance(),
             client.call("get_my_items", statuses=[ItemStatuses.APPROVED], count=1),
             client.get_deals(direction=ItemDealDirections.OUT, count=5),
             self.plugins.count_enabled(account.id),
+            self.profile_avatar(account, client),
             return_exceptions=True,
         )
         details = balance_json(balance) if isinstance(balance, dict) else None
         return web.json_response({
             "balance": details["available"] if details else None,
+            "profileAvatar": media_url(avatar),
             "balanceDetails": details,
             "unread": getattr(getattr(client, "account", None), "unread_chats_counter", None),
             "lots": getattr(lots, "total_count", None),
