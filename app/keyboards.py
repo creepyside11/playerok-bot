@@ -7,29 +7,21 @@ from .config import mini_app_url
 
 
 def main_menu(*, private: bool = False) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
+    def row(label: str, callback: str, style: str | None = None) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text=label, callback_data=callback, style=style)
+
+    rows = [
+        [row("👤 Профиль", "menu:profile"), row("💰 Баланс", "menu:balance", "success")],
+        [row("💬 Чаты", "menu:chats"), row("📦 Сделки", "menu:deals")],
+        [row("📢 Товары", "menu:items"), row("📊 Аналитика", "dash:analytics:7:msk:summary", "primary")],
+        [row("🧮 Калькулятор", "dash:calc"), row("⚙️ Ещё", "dash:more")],
+    ]
     url = mini_app_url()
     if url and private:
-        b.button(text="🟢 Открыть Mini App", web_app=WebAppInfo(url=url))
+        rows.append([InlineKeyboardButton(text="Открыть Mini App", web_app=WebAppInfo(url=url))])
     else:
-        b.button(text="🟢 Mini App", callback_data="menu:web")
-    for text, data in [
-        ("👤 Профиль", "menu:profile"),
-        ("💰 Баланс", "menu:balance"),
-        ("💬 Чаты", "menu:chats"),
-        ("📦 Сделки и заказы", "menu:deals"),
-        ("📢 Товары", "menu:items"),
-        ("⚡ Автовыдача", "menu:delivery"),
-        ("🤖 Автоответчик", "menu:autoreply"),
-        ("🧠 Управление ИИ", "menu:ai_manager"),
-        ("✅ Автоподтверждение", "menu:autoconfirm"),
-        ("🧩 Плагины", "menu:plugins"),
-        ("🔔 Уведомления", "menu:notifications"),
-        ("🔐 Аккаунты", "menu:accounts"),
-    ]:
-        b.button(text=text, callback_data=data)
-    b.adjust(2)
-    return b.as_markup()
+        rows.append([row("Открыть Mini App", "menu:web")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def back_menu(target: str = "main") -> InlineKeyboardMarkup:

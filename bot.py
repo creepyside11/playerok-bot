@@ -11,6 +11,8 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import ErrorEvent, MenuButtonWebApp, WebAppInfo
 
 from app.config import Settings
+from app.bot_access import PrivateBotGuard, operator_ids
+from app.bot_dashboard import create_dashboard_router, configure_bot_commands
 from app.crypto import SecretCipher
 from app.db import init_db_with_retry, make_engine, make_session_factory
 from app.advanced_handlers import configure_advanced
@@ -60,6 +62,10 @@ async def main() -> None:
     http_client = httpx.AsyncClient(timeout=30)
     plugin_manager.set_external_api(ExternalAPI(http_client))
     dispatcher = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
+    guard = PrivateBotGuard(operator_ids())
+    dispatcher.message.outer_middleware(guard)
+    dispatcher.callback_query.outer_middleware(guard)
+    dispatcher.include_router(create_dashboard_router(session_factory, gateway, plugin_manager))
     dispatcher.include_router(configure_advanced(plugin_manager))
     dispatcher.include_router(emerald_promo_router)
     dispatcher.include_router(telegram_accounts_router)
@@ -91,6 +97,13 @@ async def main() -> None:
     web_runner = None
 
     @dispatcher.startup()
+    async def register_commands(bot: Bot) -> None:
+        try:
+            await configure_bot_commands(bot)
+        except TelegramAPIError as exc:
+            logging.getLogger("bot").warning("Не удалось обновить команды: %s", type(exc).__name__)
+
+    @dispatcher.startup()
     async def configure_miniapp_button(bot: Bot) -> None:
         if not settings.mini_app_url:
             return
@@ -103,10 +116,10 @@ async def main() -> None:
 
     @dispatcher.errors()
     async def handle_update_error(event: ErrorEvent) -> None:
-        # Не даём одному сбойному апдейту уронить polling: логируем traceback
+        # Не даём одному сбойному апдейту уронить polling: логируем тип ошибки без данных запроса
         # и мягко сообщаем пользователю, что запрос не выполнен.
         logging.getLogger("bot").error(
-            "Unhandled update error: %s", event.exception, exc_info=event.exception
+            "Unhandled update error: %s", type(event.exception).__name__
         )
         update = event.update
         try:
@@ -122,7 +135,7 @@ async def main() -> None:
     try:
         web_runner = await start_miniapp(settings, session_factory, gateway, plugin_manager, bot_profile=bot.me)
         worker_task = asyncio.create_task(worker.run(), name="playerok-worker")
-        await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types())
+        await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types(), tasks_concurrency_limit=48)
     finally:
         worker.stop()
         if worker_task is not None:
