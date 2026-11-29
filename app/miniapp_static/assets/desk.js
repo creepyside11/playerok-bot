@@ -9,6 +9,7 @@ const illustrations = {
   overview: ["Сводка", "Сводка магазина", "grid"],
   chats: ["Чаты", "Чаты Playerok", "chat"],
   sales: ["Продажи", "Продажи", "bag"],
+  analytics: ["Аналитика", "Аналитика прибыли", "chart"],
   plugins: ["Плагины", "Плагины", "plug"],
   accounts: ["Аккаунты", "Аккаунты", "user"],
 };
@@ -33,6 +34,8 @@ const drawings = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  chart: '<path d="M3 3v18h18M7 15l4-5 4 3 6-8"/>',
+  calc: '<rect x="5" y="2" width="14" height="20" rx="2"/><path d="M8 6h8M8 11h1m6 0h1M8 15h1m6 0h1M8 19h1m6 0h1"/>',
 };
 const statuses = {
   PAID: ["Оплачено", "teal"], PENDING: ["В работе", "amber"], SENT: ["Выполнено", "teal"],
@@ -62,6 +65,9 @@ let threadSequence = 0;
 let chatType = "";
 let salesTab = "deals";
 let listingType = "";
+let analyticsDays = "7";
+let analyticsVisible = 15;
+let profitContext = null;
 let filterText = "";
 let pluginFilter = "";
 let currentChat = null;
@@ -228,6 +234,8 @@ function overview() {
         <div class="panel">${panel.deals.length ? dealRows(panel.deals) : placeholder("Сделок пока нет", "", "bag")}</div>
       </section>
       <section>${title("Управление")}<div class="quick-list">
+        ${quick("Аналитика", "Оборот, прибыль, расходы", "chart", "nav", "analytics")}
+        ${quick("Калькулятор", "Цена и чистая прибыль", "calc", "profitCalculator")}
         ${quick("Мои лоты", "Просмотр и редактирование", "layers", "myListings")}
         ${quick("Плагины", panel.plugins === null ? "Настройки плагинов" : `Активных: ${count(panel.plugins)}`, "plug", "nav", "plugins")}
         ${quick("Уведомления", "Настроить события бота", "bell", "nav", "accounts")}
@@ -357,6 +365,66 @@ function sales() {
   </div>` : pending()}`;
 }
 
+function analyticsChart(values) {
+  const max = Math.max(1, ...values.map(row => Number(row.turnover) || 0));
+  const stride = values.length > 10 ? 5 : 1;
+  return `<div class="analytics-chart" role="img" aria-label="Оборот завершённых сделок по дням">
+    ${values.map((row, i) => {
+      const height = Math.max(2, (Number(row.turnover) || 0) / max * 100);
+      const date = row.date.split("-").slice(1).reverse().join(".");
+      return `<div class="analytics-bar" aria-label="${safe(date)}: ${safe(rubles(row.turnover))}, ${safe(count(row.count))} сделок" title="${safe(date + " · " + rubles(row.turnover))}">
+        <div class="analytics-bar-track"><i data-percent="${Math.round(height)}"></i></div>
+        <small>${i % stride === 0 || i === values.length - 1 ? safe(date) : "&nbsp;"}</small></div>`;
+    }).join("")}</div>`;
+}
+
+function analytics() {
+  const header = hero("analytics", "Продажи, расходы и прибыль", button("Калькулятор прибыли", "profitCalculator", { glyph: "calc", variant: "primary" }));
+  const filters = `<div class="toolbar">${tabs([["1", "Сегодня"], ["7", "7 дней"], ["30", "30 дней"]], analyticsDays, "analyticsDays", "Период")}</div>`;
+  if (!panel) return header + filters + pending();
+  const source = panel;
+  const covered = Number(source.covered) || 0;
+  const total = Number(source.completed) || 0;
+  const profit = source.profit === null ? "—" : rubles(source.profit);
+  const warnings = [];
+  if (source.partial) warnings.push(`Ограниченная выборка: загружено не более ${source.sampleLimit} последних сделок. Итоги могут быть неполными.`);
+  if (source.unknownDate) warnings.push(`Пропущено сделок без даты: ${source.unknownDate}.`);
+  if (source.missingPrice) warnings.push(`Завершённых сделок без известной цены: ${source.missingPrice}.`);
+  if (source.unknown) warnings.push(`Сделок с неизвестным статусом: ${source.unknown}.`);
+  if (covered < total) warnings.push("Не все расходы заполнены. Прибыль считается только по сделкам с известными расходами.");
+  const rows = source.rows.slice(0, analyticsVisible);
+  return `${header}${filters}
+    ${warnings.length ? `<div class="sync-info analytics-warning">${icon("info")}<div>${warnings.map(w => `<p>${safe(w)}</p>`).join("")}</div></div>` : ""}
+    <div class="analytics-period"><span>${safe(source.start)} — ${safe(source.end)}</span><small>По дате создания сделки</small></div>
+    <div class="metrics analytics-metrics">
+      ${metric("Оборот завершённых", rubles(source.turnover), "wallet")}
+      ${metric("Чистая прибыль · оценка", profit, "chart")}
+      ${metric("Учтено в прибыли", `${count(covered)} / ${count(total)}`, "check")}
+      ${metric("Завершено", count(source.completed), "check")}
+      ${metric("В работе", count(source.open), "layers")}
+      ${metric("Возвраты", count(source.returned), "refresh")}
+    </div>
+    <section class="panel analytics-panel"><div class="analytics-heading"><h2>Динамика оборота</h2><span class="payout-note">Завершённые сделки</span></div>
+      ${analyticsChart(source.daily)}</section>
+    <section class="panel analytics-panel"><h2>Расходы по учтённым продажам</h2>
+      <div class="detail-rows">
+        <div><span>Закупочная цена</span><strong>${rubles(source.purchase)}</strong></div>
+        <div><span>Комиссия категории</span><strong>${rubles(source.categoryFee)}</strong></div>
+        <div><span>Премиум</span><strong>${rubles(source.premiumFee)}</strong></div>
+        <div><span>Комиссия вывода</span><strong>${rubles(source.withdrawalFee)}</strong></div>
+        <div><span>После комиссий</span><strong>${rubles(source.net)}</strong></div>
+      </div>
+      <p class="payout-note">Расчётная прибыль: по введённым ставкам и расходам, без учёта налогов, дополнительных расходов и потерь при возвратах. Настройки лота используются как оценка, точные расходы можно сохранить для отдельной сделки.</p>
+    </section>
+    ${source.top.length ? `<section class="panel analytics-panel"><h2>Топ лотов по обороту</h2>
+      <div class="analytics-top">${source.top.map((row, i) => `<div><span class="analytics-rank">${i + 1}</span><span class="row-text"><strong>${safe(row.name)}</strong><small>${count(row.count)} сделок</small></span><b>${rubles(row.turnover)}</b></div>`).join("")}</div></section>` : ""}
+    <section><div class="section-title"><h2>Сделки и расходы</h2></div><div class="panel analytics-deals">
+      ${rows.length ? rows.map(row => `<button class="row-button analytics-deal" data-action="profitDeal" data-value="${safe(row.id)}">
+        <span class="row-text"><strong>${safe(row.name)}</strong><small>${dateTime(row.time, true)} · ${row.costSource === "deal" ? "Расходы сделки" : row.costSource === "lot" ? "Расходы лота" : "Добавить расходы"}</small></span>
+        <span class="row-right"><strong>${rubles(row.price)}</strong>${status(row.status)}${row.profit !== null ? `<small class="${Number(row.profit) < 0 ? "profit-negative" : "profit-positive"}">${rubles(row.profit)}</small>` : ""}</span>${icon("right", "caret")}</button>`).join("") : placeholder("Нет сделок за период", "", "chart")}
+      </div>${source.rows.length > analyticsVisible ? button("Показать ещё", "analyticsMore", { glyph: "down" }) : ""}</section>`;
+}
+
 function toggle(label, checked, action, value) {
   return `<button type="button" class="switch" role="switch" aria-label="${safe(label)}" aria-checked="${Boolean(checked)}"
     data-action="${action}" data-value="${safe(value)}"></button>`;
@@ -405,7 +473,7 @@ function accounts() {
     </div>`;
 }
 
-const pages = { overview, chats, sales, plugins, accounts };
+const pages = { overview, chats, sales, analytics, plugins, accounts };
 
 function updateFilters() {
   const query = filterText.trim().toLocaleLowerCase("ru");
@@ -422,7 +490,7 @@ function render() {
   const accountName = currentAccount?.username || "Аккаунт";
   const content = currentAccount
     ? pages[tab]()
-    : hero("overview") + `<div class="panel">${placeholder("Подключите Playerok", "Откройте «Аккаунты» в Telegram-боте и добавьте аккаунт. Затем обновите панель.", "user", button("Обновить", "boot"))}</div>`;
+    : hero("overview") + `<div class="panel">${placeholder("Подключите Playerok", "Откройте «Аккаунты» в Telegram-боте и добавьте аккаунт. Затем обновите панель.", "user", button("Обновить", "boot") + button("Калькулятор прибыли", "profitCalculator", { glyph: "calc" }))}</div>`;
   desk.innerHTML = `<aside class="rail">${brand()}<nav class="nav" aria-label="Разделы">${nav()}</nav>
     <div class="rail-foot"><span class="signal ${currentAccount ? "live" : ""}"></span>${currentAccount ? "Аккаунт выбран" : "Подключите аккаунт"}</div></aside>
     <div class="shell"><main class="workspace">
@@ -436,6 +504,8 @@ function render() {
       <div id="no-matches" class="panel" hidden>${placeholder("Ничего не найдено", "Измените поиск или фильтр.", "search")}</div>
       </div></main></div><nav class="bottom-nav" aria-label="Разделы">${nav()}</nav>`;
   desk.setAttribute("aria-busy", "false");
+  // Bar heights are numeric and bounded; no inline HTML from the API.
+  desk.querySelectorAll(".analytics-bar-track i").forEach(bar => bar.style.height = `${Math.max(0, Math.min(100, Number(bar.dataset.percent) || 0))}%`);
   updateFilters();
 }
 
@@ -450,6 +520,7 @@ function listPath() {
   if (tab === "chats") return ["/chats", "type", chatType];
   if (tab === "sales" && salesTab === "listings") return ["/listings", "status", listingType];
   if (tab === "sales") return ["/deals"];
+  if (tab === "analytics") return ["/analytics", "days", analyticsDays];
   if (tab === "accounts") return ["/notifications"];
   return [`/${tab}`];
 }
@@ -459,6 +530,7 @@ function panelUrl(next = null) {
   const query = new URLSearchParams();
   if (value) query.set(name, value);
   if (next) query.set("cursor", next);
+  if (tab === "analytics") query.set("tz", Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   return path(section) + (query.size ? `?${query}` : "");
 }
 
@@ -512,6 +584,7 @@ function go(section) {
   closeThread();
   tab = currentAccount ? section : "overview";
   filterText = "";
+  analyticsVisible = 15;
   window.scrollTo(0, 0);
   if (currentAccount) loadPanel({ fresh: true });
   else render();
@@ -646,7 +719,8 @@ function dealDrawer(id) {
     <div><span>Покупатель</span><strong>${safe(deal.buyer ? `@${deal.buyer}` : "—")}</strong></div>
     <div><span>Создана</span><strong>${dateTime(deal.time, true) || "—"}</strong></div></div>
     <div class="detail-buttons">${deal.chatId ? button("Перейти в чат", "dealChat", { value: deal.chatId, glyph: "chat", variant: "primary" }) : ""}
-    ${deal.item?.slug ? button("Открыть лот", "listing", { value: deal.item.slug, glyph: "external" }) : ""}</div>`);
+    ${deal.item?.slug ? button("Открыть лот", "listing", { value: deal.item.slug, glyph: "external" }) : ""}
+    ${button("Расчёт прибыли", "profitDeal", { value: deal.id, glyph: "calc" })}</div>`);
 }
 
 function pluginField(field) {
@@ -1213,6 +1287,7 @@ function showListingEditor() {
       : `<p>${safe(entry.name)} · ${rubles(entry.price)}</p><p>${safe(entry.description)}</p><p>Playerok пока не разрешает редактировать этот лот.</p>
         ${entry.slug ? button("На Playerok", "listing", { value: entry.slug, glyph: "external" }) : ""}`}
     ${entry.canPublish ? `<div class="seller-subsection">${button("Опубликовать лот", "publishListing", { value: entry.id, glyph: "plus", variant: "primary" })}</div>` : ""}
+    <div class="seller-subsection">${button("Калькулятор и себестоимость", "profitLot", { value: entry.id, glyph: "calc" })}</div>
     ${renderListingPhotos()}`);
 }
 
@@ -1620,6 +1695,128 @@ async function submitSmmRefill(form) {
   notify("Запрос refill принят");
 }
 
+// All money is converted to integer kopecks and percentages to basis points.
+// Keep rounding consistent with app/profit_analytics.py.
+function profitUnits(raw, max) {
+  const value = String(raw ?? "").trim().replace(",", ".");
+  if (!/^\d{1,10}(?:\.\d{1,2})?$/.test(value)) return null;
+  const [whole, fraction = ""] = value.split(".");
+  const units = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  return Number.isSafeInteger(units) && units <= max ? units : null;
+}
+
+function profitEstimate(values) {
+  const price = profitUnits(values.salePrice, 1000000000);
+  const purchase = profitUnits(values.purchasePrice, 1000000000);
+  const category = profitUnits(values.categoryCommission, 10000);
+  const withdrawal = profitUnits(values.withdrawalCommission, 10000);
+  const mode = values.premiumMode;
+  if (!price || purchase === null || category === null || withdrawal === null || !["none", "auto", "manual"].includes(mode)) return null;
+  const premium = mode === "auto" ? Math.ceil(price / 50000) * 2500 : mode === "manual" ? profitUnits(values.premiumPrice, 1000000000) : 0;
+  if (premium === null) return null;
+  const fee = (value, rate) => Math.floor((value * rate + 5000) / 10000);
+  const categoryFee = fee(price, category);
+  const afterCategory = price - categoryFee;
+  const balanceAfterPremium = afterCategory - premium;
+  const withdrawalFee = fee(Math.max(0, balanceAfterPremium), withdrawal);
+  const net = balanceAfterPremium - withdrawalFee;
+  const profit = net - purchase;
+  return { sale: price, purchase, categoryFee, afterCategory, premiumFee: premium, balanceAfterPremium,
+    withdrawalFee, withdrawalAmount: Math.max(0, net), net, profit };
+}
+
+function profitMoney(cents) {
+  return rubles(cents / 100);
+}
+
+function profitValues(form) {
+  return Object.fromEntries(["salePrice", "purchasePrice", "categoryCommission", "premiumMode", "premiumPrice", "withdrawalCommission"]
+    .map(name => [name, form.elements.namedItem(name).value]));
+}
+
+function updateProfitCalculator() {
+  const form = drawer.querySelector("#profit-form");
+  if (!form) return;
+  const values = profitValues(form);
+  const manual = values.premiumMode === "manual";
+  form.querySelector("#profit-premium-manual").hidden = !manual;
+  form.elements.premiumPrice.required = manual;
+  const result = profitEstimate(values);
+  const box = form.querySelector("#profit-result");
+  const submission = form.querySelector("[type=submit]");
+  if (submission) submission.disabled = !result;
+  if (!result) {
+    box.innerHTML = '<p class="payout-note">Заполните цену продажи, закупочную цену и комиссии. Допустимы суммы до двух знаков после запятой.</p>';
+    return;
+  }
+  box.innerHTML = `<div class="profit-total ${result.profit < 0 ? "loss" : ""}">
+    <span>Чистая прибыль · оценка</span><strong>${profitMoney(result.profit)}</strong><small>Маржа: ${number.format(result.profit / result.sale * 100)}%</small></div>
+    <div class="detail-rows profit-breakdown">
+      <div><span>Цена товара</span><strong>${profitMoney(result.sale)}</strong></div>
+      <div><span>Комиссия категории</span><strong>−${profitMoney(result.categoryFee)}</strong></div>
+      <div><span>После комиссии категории</span><strong>${profitMoney(result.afterCategory)}</strong></div>
+      <div><span>Премиум</span><strong>−${profitMoney(result.premiumFee)}</strong></div>
+      <div><span>После списания премиума</span><strong>${profitMoney(result.balanceAfterPremium)}</strong></div>
+      <div><span>Комиссия вывода</span><strong>−${profitMoney(result.withdrawalFee)}</strong></div>
+      <div><span>К получению при выводе</span><strong>${profitMoney(result.withdrawalAmount)}</strong></div>
+      <div><span>Закупочная цена</span><strong>−${profitMoney(result.purchase)}</strong></div></div>
+      ${result.balanceAfterPremium < 0 ? '<p class="form-error">После премиума баланс по этой продаже отрицательный. Комиссия вывода не начисляется.</p>' : ""}`;
+}
+
+function showProfitCalculator(context = null, seed = null) {
+  profitContext = context;
+  const saved = context?.costs || {};
+  const initial = seed || { salePrice: context?.salePrice ?? "", purchasePrice: saved.purchasePrice ?? "", categoryCommission: saved.categoryCommission ?? "",
+    premiumMode: saved.premiumMode || "auto", premiumPrice: saved.premiumPrice ?? "", withdrawalCommission: saved.withdrawalCommission ?? "6" };
+  showDrawer("Калькулятор прибыли", `${context ? `<div class="wizard-context">${icon("bag")}<strong>${safe(context.name)}</strong></div>
+    <p class="payout-note">${context.scope === "lot" ? "Сохраните расходы по умолчанию для продаж этого лота. Цена вводится для расчёта, в Playerok не изменяется." : context.source === "lot" ? "Подставлены расходы из лота. Сохраните их отдельно для этой сделки, чтобы зафиксировать исторические значения." : "Расходы этой сделки можно сохранить отдельно."}</p>` : '<p class="payout-note">Бесплатный расчёт цены и дохода. Никаких действий на Playerok не выполняется.</p>'}
+    <form id="profit-form">
+      <div class="profit-fields">
+        <label class="field">Цена продажи, ₽<input name="salePrice" inputmode="decimal" value="${safe(initial.salePrice)}" maxlength="14" required placeholder="500"></label>
+        <label class="field">Закупочная цена, ₽<input name="purchasePrice" inputmode="decimal" value="${safe(initial.purchasePrice)}" maxlength="14" required placeholder="0"></label>
+        <label class="field">Комиссия категории, %<input name="categoryCommission" inputmode="decimal" value="${safe(initial.categoryCommission)}" maxlength="6" required placeholder="Например, 20"></label>
+        <label class="field">Комиссия вывода, %<input name="withdrawalCommission" inputmode="decimal" value="${safe(initial.withdrawalCommission)}" maxlength="6" required></label>
+      </div>
+      <label class="field">Премиум<select name="premiumMode">
+        ${[["auto", "Авто · 25 ₽ за каждые начатые 500 ₽"], ["none", "Без премиума"], ["manual", "Указать стоимость вручную"]].map(([id, label]) => `<option value="${id}" ${initial.premiumMode === id ? "selected" : ""}>${label}</option>`).join("")}
+      </select></label>
+      <label class="field" id="profit-premium-manual">Стоимость премиума, ₽<input name="premiumPrice" inputmode="decimal" value="${safe(initial.premiumPrice)}" maxlength="14" placeholder="25"></label>
+      <div id="profit-result" aria-live="polite"></div>
+      <p class="payout-note">Расчёт по заданным ставкам: премиум списывается с баланса до вывода. Автотариф премиума учитывается один раз, суммы округляются до копеек. Фактические комиссии и расходы могут отличаться.</p>
+      <p class="form-error" role="alert" hidden></p>
+      ${context ? `<button type="submit" class="button primary">Сохранить расходы</button>
+        <div class="detail-buttons">${context.scope === "lot" ? button("К лоту", "editListing", { value: context.id, glyph: "back", variant: "flat" }) : button("Назад", "closeDrawer", { glyph: "back", variant: "flat" })}</div>` : ""}
+    </form>`);
+  updateProfitCalculator();
+}
+
+async function openProfitCosts(scope, identifier) {
+  const sequence = ++drawerSequence;
+  showDrawer("Калькулятор прибыли", skeleton());
+  try {
+    const context = await request(path(`/analytics/costs/${scope}/${encodeURIComponent(identifier)}`));
+    if (sequence !== drawerSequence) return;
+    showProfitCalculator(context);
+  } catch (error) {
+    if (sequence === drawerSequence) showDrawer("Калькулятор прибыли", placeholder("Данные недоступны", error.message, "info",
+      button("Повторить", scope === "lot" ? "profitLot" : "profitDeal", { value: identifier })));
+  }
+}
+
+async function saveProfitCosts(form) {
+  const context = profitContext;
+  if (!context || !profitEstimate(profitValues(form))) return;
+  const sequence = drawerSequence;
+  const values = profitValues(form);
+  const updated = await request(path(`/analytics/costs/${context.scope}/${encodeURIComponent(context.id)}`), {
+    method: "PATCH", body: values,
+  });
+  if (sequence !== drawerSequence) return;
+  showProfitCalculator(updated, values);
+  notify("Расходы сохранены");
+  if (tab === "analytics") loadPanel();
+}
+
 function askConfirmation(message, action) {
   if (telegram?.isVersionAtLeast?.("6.2") && telegram.showConfirm) {
     telegram.showConfirm(message, (confirmed) => { if (confirmed) action().catch((error) => notify(error.message, true)); });
@@ -1646,6 +1843,7 @@ function listingLink(slug) {
 document.addEventListener("change", (event) => {
   const target = event.target;
   if (target.matches?.('#listing-publish-form [name="tariff"]')) updatePublicationEstimate();
+  if (target.closest?.("#profit-form")) updateProfitCalculator();
   if (target.matches?.('#listing-create-form [name="images"]')) {
     const photos = [...target.files];
     const summary = document.querySelector("#listing-photo-summary");
@@ -1661,6 +1859,7 @@ document.addEventListener("change", (event) => {
 
 document.addEventListener("input", (event) => {
   if (event.target.id === "payout-amount") refreshPayoutEstimate();
+  if (event.target.closest("#profit-form")) updateProfitCalculator();
 });
 
 document.addEventListener("click", (event) => {
@@ -1674,6 +1873,11 @@ document.addEventListener("click", (event) => {
     else loadPanel();
   }
   if (action === "balance") balanceDrawer();
+  if (action === "profitCalculator") { drawerSequence += 1; showProfitCalculator(); }
+  if (action === "profitLot") openProfitCosts("lot", value);
+  if (action === "profitDeal") openProfitCosts("deal", value);
+  if (action === "analyticsDays") { analyticsDays = value; analyticsVisible = 15; loadPanel({ fresh: true }); }
+  if (action === "analyticsMore") { analyticsVisible += 15; render(); }
   if (action === "withdrawals") withdrawalsDrawer(value);
   if (action === "newPayout") payoutDrawer();
   if (action === "payoutSite") openPayoutSite();
@@ -1785,6 +1989,7 @@ document.addEventListener("submit", async (event) => {
   submit.disabled = true;
   try {
     if (form.id === "payout-form") await submitPayout(form);
+    if (form.id === "profit-form") await saveProfitCosts(form);
     if (form.id === "smm-bind-form") await smmBind(form);
     if (form.id === "smm-search-form") await loadSmmCatalog(form.elements.q.value.trim());
     if (form.id === "smm-refill-form") await submitSmmRefill(form);

@@ -401,3 +401,38 @@ svg{display:block}
 .smm-service-row .status{flex:none;max-width:90px;white-space:normal;overflow-wrap:anywhere}
 
 .smm-toolbar{margin-bottom:12px}
+
+/* Seller economics and locally calculated price estimates. */
+.hero.analytics{--art:url("/assets/deals.webp")}
+.analytics-period{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;color:var(--muted);font-size:12px}
+.analytics-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+.analytics-metrics .metric strong{font-size:clamp(15px,3vw,25px);white-space:normal;overflow-wrap:anywhere}
+.analytics-panel{padding:16px;display:grid;gap:14px}
+.analytics-panel h2{font-size:16px;margin:0}
+.analytics-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}
+.analytics-chart{height:156px;display:flex;align-items:stretch;gap:5px;min-width:0}
+.analytics-bar{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;gap:6px}
+.analytics-bar-track{flex:1;background:var(--well);border-radius:6px;display:flex;align-items:flex-end;overflow:hidden}
+.analytics-bar-track i{display:block;width:100%;background:linear-gradient(180deg,var(--lime),#47674b);border-radius:5px;min-height:2px}
+.analytics-bar small{font-size:9px;color:var(--muted);text-align:center;white-space:nowrap;min-height:13px}
+.analytics-top{display:grid;gap:8px}
+.analytics-top>div{display:flex;align-items:center;gap:10px;min-width:0;padding:10px 0;border-bottom:1px solid var(--line)}
+.analytics-top>div:last-child{border-bottom:none}
+.analytics-rank{width:27px;height:27px;border-radius:9px;display:grid;place-items:center;background:var(--well);color:var(--jade);flex:none;font-weight:800}
+.analytics-top .row-text{flex:1;min-width:0}
+.analytics-top .row-text strong{white-space:normal;overflow-wrap:anywhere}
+.analytics-top b{font-size:13px;white-space:nowrap}
+.analytics-deal .row-text strong,.analytics-deal .row-text small{white-space:normal;overflow-wrap:anywhere}
+.analytics-deal .row-right{min-width:0}
+.analytics-warning p{margin:0 0 4px}
+.profit-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.profit-fields .field{min-width:0}
+.profit-total{display:grid;gap:6px;border:1px solid #54724a;border-radius:16px;background:linear-gradient(140deg,#2a412a,var(--well));padding:17px;margin-bottom:15px}
+.profit-total span,.profit-total small{color:var(--muted);font-size:12px}
+.profit-total strong{color:var(--lime);font-size:32px;font-weight:850;letter-spacing:-.045em;overflow-wrap:anywhere}
+.profit-total.loss{border-color:#784e44;background:linear-gradient(140deg,#3e2824,var(--well))}
+.profit-total.loss strong,.profit-negative{color:var(--danger)!important}
+.profit-positive{color:var(--jade)!important}
+.profit-breakdown{margin-bottom:0}
+@media(max-width:750px){.bottom-nav{grid-template-columns:repeat(6,minmax(0,1fr))}.bottom-nav .nav-button{font-size:8px}.analytics-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.analytics-chart{gap:3px}.analytics-panel{padding:12px}.analytics-bar small{font-size:8px}}
+@media(max-width:360px){.profit-fields{gap:8px}.profit-fields .field{font-size:11px}.analytics-chart{gap:2px}.analytics-bar small{font-size:7px}}

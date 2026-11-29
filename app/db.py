@@ -77,7 +77,7 @@ async def init_db(engine: AsyncEngine) -> None:
     is_sqlite = str(engine.url).startswith("sqlite")
     async with engine.begin() as conn:
         # Импортируем все модели перед create_all, чтобы создались все таблицы
-        from . import accounts_manager, emerald_promo_manager, gmail_accounts_manager, telegram_accounts_manager, roblox_vc_manager, supercell_manager, kosell_manager, autosmm_manager  # noqa: F401
+        from . import accounts_manager, emerald_promo_manager, gmail_accounts_manager, telegram_accounts_manager, roblox_vc_manager, supercell_manager, kosell_manager, autosmm_manager, profit_analytics  # noqa: F401
         await conn.run_sync(Base.metadata.create_all)
 
         # Auto-migrate: добавляем недостающие колонки в существующие БД.

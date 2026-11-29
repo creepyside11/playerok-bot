@@ -219,7 +219,7 @@ async def miniapp_menu(call: CallbackQuery) -> None:
     await call.answer()
     markup = InlineKeyboardBuilder()
     if url and call.message and call.message.chat.type == ChatType.PRIVATE:
-        text = "<b>Панель продавца</b>\n\nЧаты, сделки и плагины Playerok."
+        text = "<b>Панель продавца</b>\n\nЧаты, сделки, аналитика прибыли, калькулятор и плагины Playerok."
         markup.button(text="Открыть Mini App", web_app=WebAppInfo(url=url))
     else:
         text = "Откройте Mini App из личного чата с ботом." if url else "Mini App пока не подключено."

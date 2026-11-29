@@ -24,6 +24,9 @@ from playerokapi.types import MyItem
 
 from .autosmm_manager import SmmError
 from .miniapp_autosmm import AutoSmmPanel
+from .profit_analytics import (
+    ProfitAnalytics, ProfitError, format_units, money_from_api, read_costs,
+)
 from .config import Settings
 from .item_delivery import BUYER_MESSAGE_ERROR, ListingFieldsUnavailable, listing_comment_update, valid_buyer_message
 from .item_publication import (
@@ -401,6 +404,7 @@ class MiniApp:
         self.bot_profile = bot_profile
         self.telegram_plugins = TelegramPluginSettings(db, plugins)
         self.autosmm = AutoSmmPanel(db, getattr(gateway, "cipher", None))
+        self.profit_analytics = ProfitAnalytics(db)
         self.withdrawal_locks: dict[str, asyncio.Lock] = {}
         self.withdrawal_cooldowns: dict[str, float] = {}
         self.listing_locks: dict[str, asyncio.Lock] = {}
@@ -421,7 +425,7 @@ class MiniApp:
             return await handler(request)
         except web.HTTPException as exc:
             return web.json_response({"error": exc.reason}, status=exc.status)
-        except SmmError as exc:
+        except (SmmError, ProfitError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
         except (BotCheckDetectedException, UnauthorizedError, RequestFailedError, RequestPlayerokError, RequestSendingError) as exc:
             return web.json_response({"error": playerok_error_text(exc)}, status=502)
@@ -629,6 +633,45 @@ class MiniApp:
         chat = await self.get_owned_chat(client, account.playerok_user_id, request.match_info["chat_id"])
         await client.call("mark_chat_as_read", chat.id)
         return web.json_response({"ok": True})
+
+    async def analytics(self, request: web.Request) -> web.Response:
+        account = await self.account(request)
+        period = request.query.get("days", "7")
+        if period not in {"1", "7", "30"}:
+            raise web.HTTPBadRequest(reason="Выберите период: 1, 7 или 30 дней.")
+        client = await self.gateway.get_client(account)
+        return web.json_response(await self.profit_analytics.summary(
+            account.id, client, int(period), request.query.get("tz", "UTC"), str(account.playerok_user_id),
+        ))
+
+    async def analytics_cost(self, request: web.Request) -> web.Response:
+        account = await self.account(request)
+        scope = request.match_info["scope"]
+        identifier = resource_id(request.match_info["resource_id"])
+        client = await self.gateway.get_client(account)
+        lot_id = None
+        if scope == "lot":
+            item = await self.owned_listing(client, account, identifier)
+        elif scope == "deal":
+            deal = await client.get_deal(identifier)
+            item = getattr(deal, "item", None)
+            owner = getattr(getattr(item, "user", None), "id", None)
+            if (not deal or str(getattr(deal, "id", "")) != identifier or
+                    status_name(getattr(deal, "direction", None)) != "OUT" or
+                    owner and str(owner) != account.playerok_user_id):
+                raise web.HTTPNotFound(reason="Сделка этого аккаунта не найдена.")
+            lot_id = str(item.id) if getattr(item, "id", None) else None
+        else:
+            raise web.HTTPBadRequest(reason="Неизвестный тип расчёта.")
+        if request.method == "PATCH":
+            costs = read_costs(await read_json(request), scope=scope)
+            await self.profit_analytics.store(account.id, scope, identifier, costs)
+        costs, source = await self.profit_analytics.profile(account.id, scope, identifier, lot_id)
+        price = costs.sale if costs and source == "deal" and costs.sale is not None else money_from_api(getattr(item, "price", None))
+        return web.json_response({
+            "scope": scope, "id": identifier, "name": str(getattr(item, "name", None) or "Лот")[:256],
+            "salePrice": format_units(price), "source": source, "costs": costs.json() if costs else None,
+        })
 
     async def deals(self, request: web.Request) -> web.Response:
         account = await self.account(request)
@@ -992,6 +1035,9 @@ class MiniApp:
             ("POST", "/chats/{chat_id}/reply", self.reply),
             ("POST", "/chats/{chat_id}/read", self.read_chat),
             ("GET", "/deals", self.deals),
+            ("GET", "/analytics", self.analytics),
+            ("GET", r"/analytics/costs/{scope:lot|deal}/{resource_id}", self.analytics_cost),
+            ("PATCH", r"/analytics/costs/{scope:lot|deal}/{resource_id}", self.analytics_cost),
             ("GET", "/catalog/games", self.catalog_games),
             ("GET", "/catalog/games/{game_id}", self.catalog_game),
             ("GET", "/catalog/categories/{category_id}", self.catalog_category),
