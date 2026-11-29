@@ -31,7 +31,7 @@ from .config import Settings
 from .item_delivery import BUYER_MESSAGE_ERROR, ListingFieldsUnavailable, listing_comment_update, valid_buyer_message
 from .item_publication import (
     PublicationChanged, PublicationUnconfirmed, amount, can_publish, confirm_publication,
-    publication_balance, publication_tariffs, tariff_price,
+    publication_balance, publication_funds, publication_tariffs, tariff_price,
 )
 from .miniapp_listings import (
     MAX_PHOTO_SIZE, catalog_schema, draft_payload, named_entry, read_draft_multipart, valid_photo,
@@ -751,21 +751,28 @@ class MiniApp:
             raise web.HTTPConflict(reason="Playerok пока не разрешает опубликовать этот лот.")
         prices = (int(item.price), tariff_price(item))
         tariffs = await publication_tariffs(client, str(item.id), prices[1])
-        balance = await publication_balance(client)
+        funds = await publication_funds(client)
+        balance = funds.available
         now = time.monotonic()
         self.publication_quotes = {key: value for key, value in self.publication_quotes.items() if value["expires"] > now}
         quote_token = uuid.uuid4().hex
         self.publication_quotes[(str(account.id), str(item.id))] = {
             "token": quote_token, "prices": prices, "tariffs": {entry.id: entry for entry in tariffs},
-            "balance": balance, "expires": now + PUBLICATION_QUOTE_TTL,
+            "balance": balance, "funds": funds, "expires": now + PUBLICATION_QUOTE_TTL,
         }
         return web.json_response({
             "token": quote_token, "itemId": str(item.id), "name": item.name, "price": prices[0], "basePrice": prices[1],
             "balance": format(balance, "f") if balance is not None else None,
+            "pendingBalance": format(funds.pending, "f") if funds.pending is not None else None,
+            "frozenBalance": format(funds.frozen, "f") if funds.frozen is not None else None,
+            "pendingEligible": funds.pending_eligible,
             "tariffs": [{
                 "id": entry.id, "name": entry.name, "fee": format(entry.fee, "f"),
-                "available": entry.fee == 0 or balance is not None and balance >= entry.fee,
+                "available": bool(funds.sources(entry.fee)),
                 "remaining": format(balance - entry.fee, "f") if balance is not None and balance >= entry.fee else None,
+                **({"sources": [{**source, "balance": format(source["balance"], "f") if source["balance"] is not None else None,
+                    "remaining": format(source["remaining"], "f") if source["remaining"] is not None else None}
+                    for source in funds.sources(entry.fee)]} if funds.pending_eligible else {}),
             } for entry in tariffs],
         })
 
@@ -784,14 +791,18 @@ class MiniApp:
             if not quote or quote["expires"] <= time.monotonic() or quote["token"] != body["token"]:
                 raise web.HTTPConflict(reason="Условия публикации устарели. Обновите тарифы.")
             tariff = quote["tariffs"].get(body["tariffId"])
-            if not tariff or tariff.fee > 0 and (quote["balance"] is None or quote["balance"] < tariff.fee):
-                raise web.HTTPBadRequest(reason="Тариф недоступен или недостаточно средств.")
+            provider = body.get("providerId", "LOCAL")
+            if not isinstance(provider, str) or provider not in {"LOCAL", "PENDING_INCOME"}:
+                raise web.HTTPBadRequest(reason="Неизвестный источник оплаты.")
+            selected = next((source for source in quote["funds"].sources(tariff.fee) if source["id"] == provider), None) if tariff else None
+            if not selected:
+                raise web.HTTPBadRequest(reason="Тариф или источник оплаты недоступен.")
             # One-time confirmation; never retry a mutation automatically.
             self.publication_quotes.pop(key, None)
             client = await self.gateway.get_client(account)
             await self.owned_listing(client, account, item_id)
             try:
-                result = await confirm_publication(client, item_id, quote["prices"], tariff, quote["balance"])
+                result = await confirm_publication(client, item_id, quote["prices"], tariff, selected["balance"], provider=provider)
             except PublicationChanged as exc:
                 raise web.HTTPConflict(reason="Цена, тариф или баланс изменились. Обновите условия публикации.") from exc
             except PublicationUnconfirmed as exc:
@@ -952,6 +963,39 @@ class MiniApp:
         body = await read_json(request)
         return web.json_response(await self.autosmm.refill(account.id, int(request.match_info["order_id"]), body))
 
+    async def universal_plugin_summary(self, request: web.Request) -> web.Response:
+        account = await self.account(request)
+        if "universal_accounts" not in self.plugins.plugins:
+            raise web.HTTPNotFound(reason="Плагин не установлен.")
+        from sqlalchemy import func
+        from .accounts_manager import UniversalGame, UniversalAccountStock, UniversalAccountLotRule, UniversalAccountDeal
+
+        async with self.db() as session:
+            games = (await session.execute(select(UniversalGame.id, UniversalGame.title).where(
+                UniversalGame.account_id == account.id,
+            ).order_by(UniversalGame.title))).all()
+            counts = (await session.execute(select(
+                UniversalAccountStock.game_id, UniversalAccountStock.status, func.count(UniversalAccountStock.id),
+            ).where(UniversalAccountStock.account_id == account.id).group_by(
+                UniversalAccountStock.game_id, UniversalAccountStock.status,
+            ))).all()
+            rules = (await session.execute(select(
+                UniversalAccountLotRule.id, UniversalAccountLotRule.lot_title,
+                UniversalAccountLotRule.game_id, UniversalAccountLotRule.enabled,
+            ).where(UniversalAccountLotRule.account_id == account.id))).all()
+            issued = await session.scalar(select(func.count(UniversalAccountDeal.id)).where(
+                UniversalAccountDeal.account_id == account.id,
+            ))
+        stock = {game.id: {"id": game.id, "title": game.title, "available": 0, "issued": 0, "other": 0} for game in games}
+        for game_id, state, quantity in counts:
+            if game_id in stock:
+                stock[game_id][state if state in {"available", "issued"} else "other"] += quantity
+        return web.json_response({
+            "games": list(stock.values()), "issued": issued or 0,
+            "rules": [{"id": row.id, "title": row.lot_title, "game": stock[row.game_id]["title"], "enabled": row.enabled}
+                      for row in rules if row.game_id in stock],
+        })
+
     async def plugin_json(self, account: PlayerokAccount, plugin: PluginSpec) -> dict[str, Any]:
         enabled, config = await self.plugins.resolved_state(account.id, plugin)
         fields = []
@@ -960,17 +1004,21 @@ class MiniApp:
             kind = field_type(meta)
             fields.append({
                 "key": key,
-                "label": str(meta.get("label", key)),
+                "label": str(meta.get("label") or meta.get("name") or key),
+                "description": str(meta.get("description") or ""),
                 "type": kind,
                 "secret": private,
-                **({"configured": bool(config.get(key))} if private else {"value": config.get(key)}),
-                **({"choices": list(meta.get("choices") or [])} if kind == "choice" and not private else {}),
+                **({"configured": bool(config.get(key))} if private else {"value": config.get(key), "default": meta.get("default")}),
+                **({"choices": list(meta.get("choices") or []), "choiceLabels": dict(meta.get("choice_labels") or {})}
+                   if kind == "choice" and not private else {}),
             })
         return {
             "id": plugin.id, "name": plugin.name, "version": plugin.version,
             "description": plugin.description, "enabled": enabled, "fields": fields,
             "telegramAccounts": plugin.id == "telegram_accounts",
             "autoSmm": plugin.id == "autosmm",
+            "universalAccounts": plugin.id == "universal_accounts",
+            "author": plugin.author,
         }
 
     async def installed_plugins(self, request: web.Request) -> web.Response:
@@ -1063,6 +1111,7 @@ class MiniApp:
             ("DELETE", r"/autosmm/rules/{rule_id:\d{1,10}}", self.autosmm_rule),
             ("GET", r"/autosmm/orders/{order_id:\d{1,10}}", self.autosmm_order),
             ("POST", r"/autosmm/orders/{order_id:\d{1,10}}/refill", self.autosmm_refill),
+            ("GET", "/plugins/universal_accounts/summary", self.universal_plugin_summary),
             ("GET", "/plugins", self.installed_plugins),
             ("PATCH", "/plugins/{plugin_id}", self.update_plugin),
             ("GET", "/notifications", self.notification_settings),

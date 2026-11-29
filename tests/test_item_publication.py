@@ -315,3 +315,44 @@ def test_publication_details_include_nested_rejection_and_wire_reason():
     assert "тайм-аут" in items_manager_ui._listing_error_detail(RequestSendingError("playerok.com", "тайм-аут"))
     listing = SimpleNamespace(status_description="Не заполнены данные товара")
     assert "Не заполнены данные товара" in items_manager_ui._publication_status_detail(listing)
+
+
+@pytest.mark.asyncio
+async def test_pending_income_payment_requires_advertised_provider_and_checks_balance():
+    from app.item_publication import publication_funds
+    from playerokapi.enums import TransactionProviderIds
+    client = client_with_tariffs()
+    client.balance.return_value = {"available": "0", "pendingIncome": "100.00", "frozen": "900.00"}
+    client.call.return_value = [SimpleNamespace(id=TransactionProviderIds.PENDING_INCOME, fee=0, min_fee_amount=0)]
+    tariff = (await publication_tariffs(client, "lot", 1000))[1]
+    funds = await publication_funds(client)
+    assert funds.sources(tariff.fee) == [{"id": "PENDING_INCOME", "label": "Ожидаемый доход",
+                                         "balance": Decimal("100.00"), "remaining": Decimal("50.25")}]
+    result = await confirm_publication(client, "lot", (900, 1000), tariff, funds.pending, provider="PENDING_INCOME")
+    assert result.status == ItemStatuses.PENDING_APPROVAL
+    client.publish_item.assert_awaited_once_with("lot", "paid", transaction_provider_id=TransactionProviderIds.PENDING_INCOME)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["frozen_only", "no_provider", "provider_fee", "changed_pending"])
+async def test_pending_income_cannot_use_locked_or_unquoted_funds(case):
+    from app.item_publication import publication_funds
+    from playerokapi.enums import TransactionProviderIds
+    client = client_with_tariffs()
+    client.balance.return_value = {"available": "0", "pendingIncome": "100", "frozen": "900"}
+    client.call.return_value = [SimpleNamespace(id=TransactionProviderIds.PENDING_INCOME, fee=0)]
+    if case == "frozen_only":
+        client.balance.return_value["pendingIncome"] = "0"
+    elif case == "no_provider":
+        client.call.return_value = []
+    elif case == "provider_fee":
+        client.call.return_value[0].fee = 5
+    elif case == "changed_pending":
+        client.balance.return_value["pendingIncome"] = "80"
+    tariff = (await publication_tariffs(client, "lot", 1000))[1]
+    funds = await publication_funds(client)
+    if case != "changed_pending":
+        assert funds.sources(tariff.fee) == []
+    with pytest.raises(PublicationChanged):
+        await confirm_publication(client, "lot", (900, 1000), tariff, Decimal("100"), provider="PENDING_INCOME")
+    client.publish_item.assert_not_awaited()

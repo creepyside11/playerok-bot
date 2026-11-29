@@ -228,3 +228,27 @@ async def test_draft_rejects_non_image_upload(portal):
     response = await client.post(f"{base}/listings", headers=authorize(), data=body)
     assert response.status == 400
     pok.create_item.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pending_income_is_explicit_payment_source(portal):
+    from playerokapi.enums import TransactionProviderIds
+    client, base, _, pok, _, _ = portal
+    pok.balance.return_value = {"available": "0", "frozen": "500", "pendingIncome": "100"}
+    pok.call.side_effect = None
+    pok.call.return_value = [NS(id=TransactionProviderIds.PENDING_INCOME, fee=0, min_fee_amount=0)]
+    endpoint = f"{base}/listings/lot/publication"
+    headers = authorize()
+    quote = await (await client.get(endpoint, headers=headers)).json()
+    assert quote["pendingEligible"]
+    assert quote["tariffs"][1]["sources"] == [{"id": "PENDING_INCOME", "label": "Ожидаемый доход",
+        "balance": "100", "remaining": "75"}]
+    assert (await client.post(endpoint, headers=headers, json={
+        "token": quote["token"], "tariffId": "premium", "confirm": True,
+    })).status == 400
+    pok.publish_item.assert_not_awaited()
+    result = await client.post(endpoint, headers=headers, json={
+        "token": quote["token"], "tariffId": "premium", "providerId": "PENDING_INCOME", "confirm": True,
+    })
+    assert result.status == 200, await result.text()
+    pok.publish_item.assert_awaited_once_with("lot", "premium", transaction_provider_id=TransactionProviderIds.PENDING_INCOME)

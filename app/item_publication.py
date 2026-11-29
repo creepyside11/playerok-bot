@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from playerokapi.enums import TransactionProviderDirections, TransactionProviderIds
 from playerokapi.exceptions import RequestFailedError, RequestPlayerokError, RequestSendingError
 
 
@@ -87,8 +88,56 @@ async def publication_balance(client: Any) -> Decimal | None:
         return None
 
 
+@dataclass(frozen=True)
+class PublicationFunds:
+    available: Decimal | None
+    pending: Decimal | None
+    frozen: Decimal | None
+    pending_eligible: bool = False
+
+    def sources(self, fee: Decimal) -> list[dict[str, Any]]:
+        if fee == 0:
+            return [{"id": "LOCAL", "label": "Бесплатно", "balance": self.available, "remaining": self.available}]
+        result = []
+        if self.available is not None and self.available >= fee:
+            result.append({"id": "LOCAL", "label": "Доступный баланс", "balance": self.available, "remaining": self.available - fee})
+        if self.pending_eligible and self.pending is not None and self.pending >= fee:
+            result.append({"id": "PENDING_INCOME", "label": "Ожидаемый доход", "balance": self.pending, "remaining": self.pending - fee})
+        return result
+
+
+async def publication_funds(client: Any) -> PublicationFunds:
+    # Pending income and an administrative freeze are different fields.
+    # Only accept the specific payment provider advertised by Playerok, never
+    # substitute frozen funds or combine balances on our own.
+    try:
+        balance = await client.balance()
+    except Exception:
+        balance = None
+    if not isinstance(balance, dict):
+        return PublicationFunds(await publication_balance(client), None, None)
+    available = amount(balance.get("available"))
+    pending, frozen = amount(balance.get("pendingIncome")), amount(balance.get("frozen"))
+    if available is None:
+        available = await publication_balance(client)
+    eligible = False
+    if pending is not None and pending > 0:
+        try:
+            providers = await client.call("get_transaction_providers", TransactionProviderDirections.IN)
+            eligible = any(
+                getattr(getattr(row, "id", None), "name", getattr(row, "id", None)) == "PENDING_INCOME"
+                and amount(getattr(row, "fee", None)) == 0
+                and (getattr(row, "min_fee_amount", None) is None or amount(row.min_fee_amount) == 0)
+                for row in providers or []
+            )
+        except Exception:
+            pass
+    return PublicationFunds(available, pending, frozen, eligible)
+
+
 async def confirm_publication(
-    client: Any, item_id: str, prices: tuple[int, int], tariff: PublicationTariff, balance: Decimal | None
+    client: Any, item_id: str, prices: tuple[int, int], tariff: PublicationTariff, balance: Decimal | None,
+    *, provider: str = "LOCAL",
 ) -> Any:
     item = await client.get_item(item_id)
     if not can_publish(item) or (int(item.price), tariff_price(item)) != prices:
@@ -96,14 +145,23 @@ async def confirm_publication(
     tariffs = await publication_tariffs(client, item_id, prices[1])
     if not any(option.id == tariff.id and option.fee == tariff.fee for option in tariffs):
         raise PublicationChanged()
+    if provider not in {"LOCAL", "PENDING_INCOME"} or (tariff.fee == 0 and provider != "LOCAL"):
+        raise PublicationChanged()
     if tariff.fee > 0:
-        current_balance = await publication_balance(client)
+        if provider == "PENDING_INCOME":
+            funds = await publication_funds(client)
+            current_balance = funds.pending if funds.pending_eligible else None
+        else:
+            current_balance = await publication_balance(client)
         if current_balance is None or current_balance < tariff.fee or current_balance != balance:
             raise PublicationChanged()
     result = None
     failure = None
     try:
-        result = await client.publish_item(item_id, tariff.id)
+        if provider == "PENDING_INCOME":
+            result = await client.publish_item(item_id, tariff.id, transaction_provider_id=TransactionProviderIds.PENDING_INCOME)
+        else:
+            result = await client.publish_item(item_id, tariff.id)
     except RequestPlayerokError as exc:
         if not exc.json.get("data"):
             raise

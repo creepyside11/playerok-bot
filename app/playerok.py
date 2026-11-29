@@ -13,7 +13,7 @@ import certifi
 from curl_cffi import requests as curl_requests
 import playerokapi.account as playerok_account_module
 from playerokapi.account import Account
-from playerokapi.enums import ItemDealStatuses
+from playerokapi.enums import ItemDealStatuses, TransactionProviderIds
 
 from .crypto import SecretCipher
 from .models import PlayerokAccount
@@ -271,8 +271,10 @@ class PlayerokSession:
     async def get_item_priority_statuses(self, item_id: str, item_price: int | str) -> Any:
         return await self.call("get_item_priority_statuses", item_id=item_id, item_price=item_price)
 
-    async def publish_item(self, item_id: str, priority_status_id: str) -> Any:
-        return await self.call("publish_item", item_id=item_id, priority_status_id=priority_status_id)
+    async def publish_item(self, item_id: str, priority_status_id: str, *,
+                           transaction_provider_id: TransactionProviderIds = TransactionProviderIds.LOCAL) -> Any:
+        return await self.call("publish_item", item_id=item_id, priority_status_id=priority_status_id,
+                               transaction_provider_id=transaction_provider_id)
 
     async def create_item(
         self,

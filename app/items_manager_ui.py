@@ -20,7 +20,7 @@ from .item_delivery import (
 )
 from .item_publication import (
     PublicationChanged, PublicationUnconfirmed, can_publish, confirm_publication, parse_discount_price,
-    publication_balance,
+    publication_balance, publication_funds,
     publication_tariffs, rubles, tariff_price,
 )
 from .keyboards import back_menu
@@ -739,7 +739,8 @@ async def _show_publication(
         prices = int(item.price), tariff_price(item)
         step = "загрузить тарифы"
         tariffs = await publication_tariffs(client, item_id, prices[1])
-        balance = await publication_balance(client)
+        funds = await publication_funds(client)
+        balance = funds.available
     except Exception as exc:
         logger.warning("Playerok listing %s failed to load publication terms: %s", item_id, type(exc).__name__)
         await edit(
@@ -752,7 +753,7 @@ async def _show_publication(
     token = secrets.token_hex(6)
     await state.update_data(publication={
         "token": token, "item_id": item_id, "account_id": str(account.id), "prices": prices,
-        "tariffs": tariffs, "balance": balance, "in_wizard": in_wizard, "selected": None,
+        "tariffs": tariffs, "balance": balance, "funds": funds, "in_wizard": in_wizard, "selected": None,
         "slug": getattr(item, "slug", None),
     })
     price, base = prices
@@ -762,6 +763,8 @@ async def _show_publication(
         f"Цена продажи: {price_text}",
         f"Доступный баланс: <b>{rubles(balance) if balance is not None else 'недоступен'}</b>",
     ]
+    if funds.pending is not None:
+        lines.append(f"Ожидаемый доход: <b>{rubles(funds.pending)}</b>" + (" (разрешён для оплаты)" if funds.pending_eligible else " (не предложен для оплаты)"))
     if notice:
         lines.append(f"\n{notice}")
     builder = InlineKeyboardBuilder()
@@ -769,16 +772,15 @@ async def _show_publication(
         if not tariff.fee:
             builder.row(InlineKeyboardButton(text="Выставить бесплатно", callback_data=f"itempub:pick:{token}:{idx}"))
             continue
-        if balance is None:
-            details = "баланс недоступен"
-        elif balance < tariff.fee:
-            details = "недостаточно средств"
-        else:
-            details = f"остаток {rubles(balance - tariff.fee)}"
         label = f"{clip(tariff.name, 24)} · {rubles(tariff.fee)}"
-        lines.append(f"{html.escape(label)} · {details}")
-        if balance is not None and balance >= tariff.fee:
-            builder.row(InlineKeyboardButton(text=label, callback_data=f"itempub:pick:{token}:{idx}"))
+        sources = funds.sources(tariff.fee)
+        if not sources:
+            lines.append(f"{html.escape(label)} · недостаточно средств")
+        for source in sources:
+            lines.append(f"{html.escape(label)} · {source['label']}, остаток {rubles(source['remaining'])}")
+            suffix = ":pending" if source["id"] == "PENDING_INCOME" else ""
+            button_label = label + (" · из дохода" if suffix else "")
+            builder.row(InlineKeyboardButton(text=button_label, callback_data=f"itempub:pick:{token}:{idx}{suffix}"))
     if not tariffs:
         lines.append("Playerok пока не предложил тарифы для этого лота.")
     if in_wizard:
@@ -790,24 +792,32 @@ async def _show_publication(
 
 @router.callback_query(F.data.startswith("itempub:pick:"))
 async def item_publish_pick(call: CallbackQuery, state: FSMContext) -> None:
-    _, _, token, idx = call.data.split(":")
+    parts = call.data.split(":")
+    if len(parts) not in (4, 5) or (len(parts) == 5 and parts[4] != "pending"):
+        await call.answer("Условия устарели", show_alert=True)
+        return
+    _, _, token, idx = parts[:4]
+    provider = "PENDING_INCOME" if len(parts) == 5 else "LOCAL"
     quote = (await state.get_data()).get("publication")
     if not quote or quote["token"] != token or not idx.isdigit() or int(idx) >= len(quote["tariffs"]):
         await call.answer("Условия устарели. Откройте экран публикации заново.", show_alert=True)
         return
     tariff = quote["tariffs"][int(idx)]
-    balance = quote["balance"]
-    if tariff.fee > 0 and (balance is None or balance < tariff.fee):
-        await call.answer("Недостаточно средств или баланс недоступен.", show_alert=True)
+    funds = quote.get("funds")
+    source = next((entry for entry in funds.sources(tariff.fee) if entry["id"] == provider), None) if funds else None
+    if source is None:
+        await call.answer("Источник оплаты недоступен. Обновите условия.", show_alert=True)
         return
+    balance = source["balance"]
     confirm_token = secrets.token_hex(6)
-    quote = {**quote, "selected": tariff, "confirm_token": confirm_token}
+    quote = {**quote, "selected": tariff, "confirm_token": confirm_token, "provider": provider, "selected_balance": balance}
     await state.update_data(publication=quote)
     lines = [f"<b>Подтвердите публикацию</b>\n", f"Цена продажи: <b>{rubles(quote['prices'][0])}</b>"]
     if tariff.fee:
         lines += [
             f"Тариф: <b>{html.escape(tariff.name)}</b>",
             f"Будет списано: <b>{rubles(tariff.fee)}</b>",
+            f"Источник: <b>{source['label']}</b>",
             f"Остаток после списания: <b>{rubles(balance - tariff.fee)}</b>",
         ]
     else:
@@ -841,7 +851,8 @@ async def item_publish_confirm(call: CallbackQuery, state: FSMContext) -> None:
     actions = _publication_actions(item_id, f"item:view:{item_id}", quote.get("slug"))
     try:
         client = await svc().gateway.get_client(account)
-        item = await confirm_publication(client, item_id, quote["prices"], tariff, quote["balance"])
+        item = await confirm_publication(client, item_id, quote["prices"], tariff, quote["selected_balance"],
+                                         provider=quote["provider"])
     except PublicationChanged:
         await _show_publication(
             call, state, account, item_id, quote["in_wizard"], "Условия изменились. Выберите тариф заново.",

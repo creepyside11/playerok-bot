@@ -34,6 +34,8 @@ const drawings = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  home: '<path d="m3 10 9-7 9 7v10h-7v-6h-4v6H3z"/>',
+  dots: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
   chart: '<path d="M3 3v18h18M7 15l4-5 4 3 6-8"/>',
   calc: '<rect x="5" y="2" width="14" height="20" rx="2"/><path d="M8 6h8M8 11h1m6 0h1M8 15h1m6 0h1M8 19h1m6 0h1"/>',
 };
@@ -66,6 +68,12 @@ let chatType = "";
 let salesTab = "deals";
 let listingType = "";
 let analyticsDays = "7";
+let homePeriod = "7";
+let homeReport = null;
+let homeReportKey = "";
+let homeReportError = "";
+let homeReportSequence = 0;
+let homeReportLoading = false;
 let analyticsVisible = 15;
 let profitContext = null;
 let filterText = "";
@@ -161,11 +169,19 @@ function notify(text, error = false) {
   if (!error) telegram?.HapticFeedback?.notificationOccurred("success");
 }
 
-function nav() {
+function nav(mobile = false) {
+  if (mobile) {
+    const entries = [["overview", "Главная", "home"], ["chats", "Чаты", "chat"], ["sales", "Продажи", "bag"],
+      ["analytics", "Аналитика", "chart"], ["more", "Ещё", "dots"]];
+    return entries.map(([key, name, glyph]) => {
+      const active = key === tab || key === "more" && ["accounts", "plugins"].includes(tab);
+      return `<button class="nav-button" data-action="${key === "more" ? "moreMenu" : "nav"}" data-value="${key}" aria-current="${active ? "page" : "false"}">
+      ${icon(glyph)}<span>${name}</span></button>`;
+    }).join("");
+  }
   return Object.entries(illustrations).map(([key, [name, , glyph]]) =>
     `<button class="nav-button" data-action="nav" data-value="${key}" aria-current="${key === tab ? "page" : "false"}">
-      ${icon(glyph)}<span>${name}</span>
-    </button>`
+      ${icon(glyph)}<span>${name}</span></button>`
   ).join("");
 }
 
@@ -269,29 +285,109 @@ function dealRows(list) {
     </button>`).join("");
 }
 
+function reportForHome() {
+  return homeReportKey === `${currentAccount?.id}:${homePeriod}` ? homeReport : null;
+}
+
+function homeGraph(rows) {
+  if (!rows.length) return placeholder("Нет данных", "", "chart");
+  const max = Math.max(1, ...rows.map(row => Math.max(0, Number(row.turnover) || 0)));
+  const points = rows.map((row, index) => ({
+    x: 12 + index * 296 / Math.max(1, rows.length - 1),
+    y: 104 - (Math.max(0, Number(row.turnover) || 0) / max) * 85,
+    row,
+  }));
+  const coords = points.map(p => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(" ");
+  const area = `12,104 ${coords} ${points[points.length - 1].x},104`;
+  const stride = rows.length > 10 ? 7 : 1;
+  return `<svg class="home-chart-svg" viewBox="0 0 320 112" role="img" aria-label="Оборот завершённых сделок по дням">
+      <defs><linearGradient id="home-chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#42e3a0" stop-opacity=".34"/><stop offset="1" stop-color="#42e3a0" stop-opacity="0"/></linearGradient></defs>
+      ${[20, 48, 76, 104].map(y => `<line x1="12" x2="308" y1="${y}" y2="${y}" class="home-chart-grid"/>`).join("")}
+      <polygon points="${area}" fill="url(#home-chart-fill)"/><polyline points="${coords}" class="home-chart-line"/>
+      ${points.map(p => `<circle cx="${p.x.toFixed(2)}" cy="${p.y.toFixed(2)}" r="${rows.length > 10 ? 2 : 3.3}" class="home-chart-point"><title>${safe(p.row.date)} · ${safe(rubles(p.row.turnover))}</title></circle>`).join("")}
+    </svg><div class="home-chart-dates">${rows.filter((row, index) => index % stride === 0 || index === rows.length - 1).map(row =>
+      `<span>${safe(row.date.split("-").slice(1).reverse().join("."))}</span>`).join("")}</div>`;
+}
+
+async function loadHomeReport() {
+  if (tab !== "overview" || !currentAccount || !panel) return;
+  const sequence = ++homeReportSequence;
+  const key = `${currentAccount.id}:${homePeriod}`;
+  if (homeReportKey !== key) { homeReport = null; homeReportKey = key; }
+  homeReportLoading = true; homeReportError = "";
+  render();
+  try {
+    const result = await request(path(`/analytics?${new URLSearchParams({days: homePeriod, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"})}`));
+    if (sequence !== homeReportSequence || key !== `${currentAccount?.id}:${homePeriod}`) return;
+    homeReport = result;
+  } catch (error) {
+    if (sequence !== homeReportSequence || key !== `${currentAccount?.id}:${homePeriod}`) return;
+    homeReportError = error.message;
+  } finally {
+    if (sequence === homeReportSequence) {
+      homeReportLoading = false;
+      if (tab === "overview" && key === `${currentAccount?.id}:${homePeriod}`) render();
+    }
+  }
+}
+
+function homeQuick(label, glyph, action, value = "") {
+  return `<button class="home-quick" data-action="${action}" data-value="${safe(value)}"><span>${icon(glyph)}</span><strong>${label}</strong></button>`;
+}
+
 function overview() {
-  const openChats = currentAccount ? button("Открыть чаты", "nav", { value: "chats", glyph: "chat", variant: "primary" }) : "";
-  const cover = hero("overview", "", openChats);
-  if (!panel) return cover + pending();
-  return `${cover}
-    <div class="metrics">
-      ${metric("Доступный баланс", rubles(panel.balance), "wallet")}
-      ${metric("Лоты в продаже", count(panel.lots), "layers")}
-      ${metric("Непрочитанные чаты", count(panel.unread), "chat")}
-    </div>
-    ${panel.partial ? `<div class="sync-info">${icon("info")}Часть данных Playerok временно недоступна.</div>` : ""}
-    <div class="dashboard-grid">
-      <section>${title("Последние сделки", "nav", "Все сделки", "sales")}
-        <div class="panel">${panel.deals.length ? dealRows(panel.deals) : placeholder("Сделок пока нет", "", "bag")}</div>
+  const hour = new Date().getHours();
+  const greeting = hour < 6 ? "Доброй ночи" : hour < 12 ? "Доброе утро" : hour < 18 ? "Добрый день" : "Добрый вечер";
+  const heading = `<header class="home-greeting"><small>Ваш магазин сегодня</small><h1>${greeting}</h1><p>@${safe(currentAccount?.username)}</p></header>`;
+  if (!panel) return heading + pending();
+  const report = reportForHome();
+  const period = homePeriod === "7" ? "7 дней" : "30 дней";
+  const profit = report?.profit == null ? "—" : rubles(report.profit);
+  const profitNote = report ? `${count(report.covered)} / ${count(report.completed)} с расходами` : homeReportLoading ? "Загрузка…" : "Нет данных";
+  return `${heading}
+    <div class="home-overview">
+      <section class="home-balance"><div class="home-balance-inner">
+        <span class="home-eyebrow">Доступный баланс</span>
+        <strong class="home-balance-amount">${rubles(panel.balance)}</strong>
+        <div class="home-profit"><span>Расчётная прибыль за ${period}</span><strong>${profit}</strong><small>${safe(profitNote)}</small></div>
+        ${panel.balanceDetails?.frozen != null || panel.balanceDetails?.pending != null ? `<div class="home-balance-details">
+        ${panel.balanceDetails.frozen != null ? `<span>Заморожено <b>${rubles(panel.balanceDetails.frozen)}</b></span>` : ""}
+        ${panel.balanceDetails.pending != null ? `<span>Ожидается <b>${rubles(panel.balanceDetails.pending)}</b></span>` : ""}</div>` : ""}
+        ${button("Вывод", "withdrawals", { glyph: "wallet", variant: "primary" })}</div></section>
+      <div class="home-kpis">
+        <button class="home-kpi" data-action="nav" data-value="sales"><span class="home-kpi-icon">${icon("bag")}</span><span><small>Продажи за ${period}</small><strong>${count(report?.completed)}</strong></span>${icon("right", "caret")}</button>
+        <button class="home-kpi" data-action="nav" data-value="chats"><span class="home-kpi-icon">${icon("chat")}</span><span><small>Непрочитанные чаты</small><strong>${count(panel.unread)}</strong></span>${icon("right", "caret")}</button>
+      </div>
+      <section class="home-turnover"><div class="home-chart-head"><div><small>Оборот · завершённые</small><strong>${rubles(report?.turnover)}</strong></div>
+        ${tabs([["7","7 дней"],["30","30 дней"]], homePeriod, "homePeriod", "Период оборота")}</div>
+        ${report ? homeGraph(report.daily) : homeReportError ? placeholder("Оборот недоступен", homeReportError, "info", button("Повторить", "homeReportRetry")) : `<div class="home-chart-loading">${icon("refresh")} Загружаем статистику…</div>`}
+        ${report?.partial ? '<small class="home-note">Показана ограниченная выборка сделок.</small>' : ""}
+        ${report?.missingPrice ? `<small class="home-note">Без известной цены: ${count(report.missingPrice)} сделок.</small>` : ""}
+        ${homeReportLoading && report ? '<small class="home-note">Обновляем…</small>' : ""}
       </section>
-      <section>${title("Управление")}<div class="quick-list">
-        ${quick("Аналитика", "Оборот, прибыль, расходы", "chart", "nav", "analytics")}
-        ${quick("Калькулятор", "Цена и чистая прибыль", "calc", "profitCalculator")}
-        ${quick("Мои лоты", "Просмотр и редактирование", "layers", "myListings")}
-        ${quick("Плагины", panel.plugins === null ? "Настройки плагинов" : `Активных: ${count(panel.plugins)}`, "plug", "nav", "plugins")}
-        ${quick("Уведомления", "Настроить события бота", "bell", "nav", "accounts")}
-      </div></section>
-    </div>`;
+    </div>
+    ${panel.partial ? '<div class="sync-info">Часть данных Playerok временно недоступна.</div>' : ""}
+    <section>${title("Быстрые действия")}<div class="home-quick-grid">
+      ${homeQuick("Новый лот", "plus", "newListing")}
+      ${homeQuick("Калькулятор", "calc", "profitCalculator")}
+      ${homeQuick("Плагины", "plug", "nav", "plugins")}
+    </div></section>
+    <section>${title("Последние сделки", "nav", "Все сделки", "sales")}
+      <div class="panel home-deals">${panel.deals.length ? dealRows(panel.deals) : placeholder("Сделок пока нет", "", "bag")}</div>
+    </section>`;
+}
+
+function moreMenu() {
+  if (!currentAccount) {
+    showDrawer("Ещё", button("Калькулятор прибыли", "profitCalculator", { glyph: "calc" }));
+    return;
+  }
+  showDrawer("Ещё", `<div class="quick-list">
+    ${quick("Плагины", "Управление и настройки", "plug", "moreNav", "plugins")}
+    ${quick("Аккаунты", "Магазины и уведомления", "user", "moreNav", "accounts")}
+    ${quick("Калькулятор прибыли", "Цена и комиссии", "calc", "profitCalculator")}
+    ${quick("Баланс", "Средства на Playerok", "wallet", "balance")}
+  </div>`);
 }
 
 function tabs(options, selected, action, label) {
@@ -491,10 +587,7 @@ function pluginCard(plugin) {
     <div class="plugin-foot">
       <span class="plugin-state ${plugin.enabled ? "on" : ""}"><span class="signal ${plugin.enabled ? "live" : ""}"></span>
       ${plugin.enabled ? "Включён" : "Выключен"}</span>
-      ${plugin.telegramAccounts
-        ? button("Управление", "telegramPlugin", { glyph: "settings" })
-        : plugin.autoSmm ? button("Управление", "autosmmPlugin", { glyph: "settings" })
-        : button("Настройки", "plugin", { value: plugin.id, glyph: "settings" })}
+      ${button("Настройки", "plugin", { value: plugin.id, glyph: "settings" })}
     </div></article>`;
 }
 
@@ -546,14 +639,14 @@ function render() {
     <div class="rail-foot"><span class="signal ${currentAccount ? "live" : ""}"></span>${currentAccount ? "Аккаунт выбран" : "Подключите аккаунт"}</div></aside>
     <div class="shell"><main class="workspace">
       <div class="topbar">${brand()}<span class="topbar-label">Панель продавца</span><div class="top-actions">
-      ${currentAccount ? `<button class="account-pill balance-pill" data-action="balance" aria-label="Баланс" title="Баланс">${icon("wallet")}<span>${latestBalance === null ? "Баланс" : rubles(latestBalance.available)}</span></button>` : ""}
+      ${currentAccount && tab !== "overview" ? `<button class="account-pill balance-pill" data-action="balance" aria-label="Баланс" title="Баланс">${icon("wallet")}<span>${latestBalance === null ? "Баланс" : rubles(latestBalance.available)}</span></button>` : ""}
       ${refreshButton()}
       <button class="account-pill" data-action="selectDrawer" title="Выбрать аккаунт">${avatar(accountName)}
         <span class="account-name">${safe(currentAccount ? `@${accountName}` : accountName)}</span>${icon("down")}</button>
       </div></div><div class="content ${tab === "chats" ? `chats-content ${currentChat ? "in-thread" : ""}` : ""}">
       ${content}
       <div id="no-matches" class="panel" hidden>${placeholder("Ничего не найдено", "Измените поиск или фильтр.", "search")}</div>
-      </div></main></div><nav class="bottom-nav" aria-label="Разделы">${nav()}</nav>`;
+      </div></main></div><nav class="bottom-nav" aria-label="Разделы">${nav(true)}</nav>`;
   desk.setAttribute("aria-busy", "false");
   // Bar heights are numeric and bounded; no inline HTML from the API.
   desk.querySelectorAll(".analytics-bar-track i").forEach(bar => bar.style.height = `${Math.max(0, Math.min(100, Number(bar.dataset.percent) || 0))}%`);
@@ -605,6 +698,7 @@ async function loadPanel({ fresh = false } = {}) {
     outcome = "error";
   }
   render();
+  if (tab === "overview" && outcome !== "error") loadHomeReport();
   return outcome;
 }
 
@@ -785,38 +879,82 @@ function dealDrawer(id) {
 function pluginField(field) {
   const name = safe(field.key);
   const label = safe(field.label);
+  const hint = field.description ? `<small class="plugin-field-hint">${safe(field.description)}</small>` : "";
   if (field.secret) {
     return `<label class="field">${label}<input type="password" name="${name}" placeholder="${field.configured ? "Сохранено, введите новое значение" : "Не задано"}"
-       autocomplete="new-password" maxlength="8192"></label>`;
+       autocomplete="new-password" maxlength="8192">${hint}</label>`;
   }
   if (field.type === "bool") {
-    return `<label class="field inline"><span>${label}</span><input type="checkbox" name="${name}" ${field.value ? "checked" : ""}></label>`;
+    return `<label class="field inline"><span>${label}${hint}</span><input type="checkbox" name="${name}" ${field.value ? "checked" : ""}></label>`;
   }
   if (field.type === "choice") {
     const options = field.choices.map((choice) =>
-      `<option value="${safe(choice)}" ${choice === field.value ? "selected" : ""}>${safe(choice)}</option>`
+      `<option value="${safe(choice)}" ${choice === field.value ? "selected" : ""}>${safe(field.choiceLabels?.[choice] || choice)}</option>`
     ).join("");
-    return `<label class="field">${label}<select name="${name}">${field.value == null ? '<option value="">Выберите значение</option>' : ""}${options}</select></label>`;
+    return `<label class="field">${label}<select name="${name}">${field.value == null ? '<option value="">Выберите значение</option>' : ""}${options}</select>${hint}</label>`;
   }
   if (["int", "float"].includes(field.type)) {
-    return `<label class="field">${label}<input type="number" name="${name}" step="${field.type === "int" ? "1" : "any"}" value="${safe(field.value)}"></label>`;
+    return `<label class="field">${label}<input type="number" name="${name}" step="${field.type === "int" ? "1" : "any"}" value="${safe(field.value)}">${hint}</label>`;
   }
   if (String(field.value || "").length > 60 || /template|prompt|instruction/.test(field.key)) {
-    return `<label class="field">${label}<textarea name="${name}" rows="3" maxlength="8192">${safe(field.value)}</textarea></label>`;
+    return `<label class="field">${label}<textarea name="${name}" rows="3" maxlength="8192">${safe(field.value)}</textarea>${hint}</label>`;
   }
-  return `<label class="field">${label}<input name="${name}" type="text" value="${safe(field.value)}" maxlength="8192" autocomplete="off"></label>`;
+  return `<label class="field">${label}<input name="${name}" type="text" value="${safe(field.value)}" maxlength="8192" autocomplete="off">${hint}</label>`;
 }
 
 function pluginDrawer(id) {
   const plugin = panel?.items.find((entry) => entry.id === id);
   if (!plugin) return;
   const controls = plugin.fields.length ? plugin.fields.map(pluginField).join("") : "<p>У плагина нет дополнительных параметров.</p>";
-  showDrawer(plugin.name, `<p>${safe(plugin.description)}</p>
+  const management = [
+    plugin.telegramAccounts ? button("Управление", "telegramPlugin", { glyph: "layers" }) : "",
+    plugin.autoSmm ? button("Панель AutoSMM", "autosmmPlugin", { glyph: "plug" }) : "",
+    plugin.universalAccounts ? button("Обзор склада и привязок", "universalSummary", { glyph: "layers" }) : "",
+  ].filter(Boolean).join("");
+  showDrawer(plugin.name, `<div class="plugin-settings-heading"><span class="plugin-icon">${icon("plug")}</span>
+    <div><strong>${safe(plugin.name)}</strong><small>Версия ${safe(plugin.version)} · ${safe(plugin.author || "Плагин")}</small></div></div>
+    <p>${safe(plugin.description)}</p>
+    ${management ? `<div class="detail-buttons plugin-manage-buttons">${management}</div>` : ""}
     <form id="plugin-form" data-plugin="${safe(plugin.id)}">
     <label class="field inline"><span>Плагин включён</span><input name="pluginEnabled" type="checkbox" ${plugin.enabled ? "checked" : ""}></label>
-    ${controls}<p class="form-error" role="alert" hidden></p><div class="form-actions">
-      ${button("Отмена", "closeDrawer", { variant: "flat" })}<button type="submit" class="button primary">Сохранить</button>
+    <h3>Параметры</h3>${controls}<p class="form-error" role="alert" hidden></p><div class="form-actions">
+      ${plugin.fields.some(field => !field.secret && field.default != null) ? button("По умолчанию", "pluginDefaults", { value: id, variant: "flat" }) : ""}
+      <button type="submit" class="button primary">Сохранить</button>
     </div></form>`);
+}
+
+function pluginDefaults(id) {
+  const plugin = panel?.items.find(entry => entry.id === id);
+  const form = drawer.querySelector("#plugin-form");
+  if (!plugin || !form || form.dataset.plugin !== id) return;
+  for (const field of plugin.fields) {
+    if (field.secret || field.default === null || field.default === undefined) continue;
+    const input = form.elements.namedItem(field.key);
+    if (!input) continue;
+    if (field.type === "bool") input.checked = Boolean(field.default);
+    else input.value = field.default;
+  }
+  notify("Заполнены значения по умолчанию. Нажмите «Сохранить» для применения.");
+}
+
+async function universalSummary() {
+  const sequence = ++drawerSequence;
+  showDrawer("Универсальная автовыдача", skeleton());
+  try {
+    const data = await request(path("/plugins/universal_accounts/summary"));
+    if (sequence !== drawerSequence) return;
+    showDrawer("Универсальная автовыдача", `<div class="metrics">
+      ${metric("Категории", count(data.games.length), "layers")}${metric("В наличии", count(data.games.reduce((sum,g)=>sum+g.available,0)), "bag")}
+      ${metric("Выдано всего", count(data.issued), "check")}</div>
+      <section class="seller-subsection"><h3>Склад по категориям</h3><div class="panel">${data.games.map(game => `<div class="row-button">
+      <span class="row-text"><strong>${safe(game.title)}</strong><small>Выдано: ${count(game.issued)} · Прочее: ${count(game.other)}</small></span><span class="status green">${count(game.available)} доступно</span></div>`).join("") || placeholder("Пока нет категорий", "", "layers")}</div></section>
+      <section class="seller-subsection"><h3>Привязки лотов</h3><div class="panel">${data.rules.map(rule => `<div class="row-button"><span class="row-text">
+      <strong>${safe(rule.title)}</strong><small>${safe(rule.game)}</small></span><span class="status ${rule.enabled ? "green" : ""}">${rule.enabled ? "Включена" : "Пауза"}</span></div>`).join("") || placeholder("Нет привязок", "", "bag")}</div></section>
+      <p class="payout-note">Обзор доступен без раскрытия логинов, паролей, сессий и кодов. Общие параметры изменяются в настройках плагина.</p>
+      ${button("Настройки плагина", "plugin", { value: "universal_accounts", glyph: "settings" })}`);
+  } catch (error) {
+    if (sequence === drawerSequence) showDrawer("Универсальная автовыдача", placeholder("Не удалось получить обзор", error.message, "info", button("Повторить", "universalSummary")));
+  }
 }
 
 async function updatePlugin(id, patch) {
@@ -1236,6 +1374,7 @@ async function submitListingDraft(form) {
   listingWizard = null;
   listingType = created.status === "DRAFT" ? "DRAFT" : "";
   salesTab = "listings";
+  tab = "sales";
   loadPanel({ fresh: true });
   notify(created.status === "DRAFT" ? "Черновик создан" : "Лот создан");
   if (created.canPublish) await listingPublication(created.id);
@@ -1265,13 +1404,17 @@ function showPublicationQuote() {
   const first = tariffs.find((entry) => entry.available);
   showDrawer("Публикация лота", `${wizardProgress(4)}
     <div class="wizard-publication-summary">${icon("bag")}<div><small>Цена продажи</small><strong>${rubles(quote.price)}</strong><p>${safe(quote.name)}</p></div></div>
-    <div class="detail-rows"><div><span>Доступный баланс</span><strong>${rubles(quote.balance)}</strong></div></div>
+    <div class="detail-rows"><div><span>Доступный баланс</span><strong>${rubles(quote.balance)}</strong></div>
+      ${quote.pendingBalance !== null && quote.pendingBalance !== undefined ? `<div><span>Ожидаемый доход</span><strong>${rubles(quote.pendingBalance)}</strong></div>` : ""}
+      ${quote.frozenBalance !== null && quote.frozenBalance !== undefined ? `<div><span>Заморожено</span><strong>${rubles(quote.frozenBalance)}</strong></div>` : ""}</div>
+      ${Number(quote.pendingBalance) > 0 && !quote.pendingEligible ? '<p class="payout-note">Playerok не предложил оплату из ожидаемого дохода. Замороженные средства не списываются автоматически.</p>' : ""}
     <form id="listing-publish-form">
       <h3>Тариф размещения</h3>
       <div class="publication-tariffs">${tariffs.length ? tariffs.map((entry) => `<label class="publication-tariff ${entry.available ? "" : "unavailable"}">
         <input type="radio" name="tariff" value="${safe(entry.id)}" ${entry.id === first?.id ? "checked" : ""} ${entry.available ? "" : "disabled"} required>
-        <span><strong>${safe(entry.name)}</strong><small>${entry.available ? Number(entry.fee) === 0 ? "Бесплатное размещение" : `Остаток: ${rubles(entry.remaining)}` : "Тариф недоступен"}</small></span>
+        <span><strong>${safe(entry.name)}</strong><small>${entry.available ? Number(entry.fee) === 0 ? "Бесплатное размещение" : entry.sources?.some(source => source.id === "PENDING_INCOME") ? "Доступна оплата из ожидаемого дохода" : `Остаток: ${rubles(entry.remaining)}` : "Тариф недоступен"}</small></span>
         <b>${rubles(entry.fee)}</b></label>`).join("") : '<p>Playerok пока не предложил тарифы.</p>'}</div>
+      <label class="field" id="publication-source-field" hidden>Источник оплаты<select name="providerId"></select></label>
       <div id="publication-estimate" class="detail-rows"></div>
       <label class="field inline">Подтверждаю размещение и выбранную стоимость<input type="checkbox" name="confirm" required></label>
       <p class="form-error" role="alert" hidden></p>
@@ -1285,10 +1428,19 @@ function updatePublicationEstimate() {
   const form = drawer.querySelector("#listing-publish-form");
   if (!form || !publicationQuote) return;
   const tariff = publicationQuote.tariffs.find((entry) => entry.id === form.elements.tariff?.value);
+  const sources = tariff?.sources || (tariff?.available ? [{ id: "LOCAL", label: "Доступный баланс", remaining: tariff.remaining }] : []);
+  const select = form.elements.providerId;
+  const previous = select.value;
+  select.innerHTML = sources.map(source => `<option value="${safe(source.id)}">${safe(source.label)} · остаток ${rubles(source.remaining)}</option>`).join("");
+  if (sources.some(source => source.id === previous)) select.value = previous;
+  const source = sources.find(entry => entry.id === select.value);
+  form.querySelector("#publication-source-field").hidden = !tariff || Number(tariff.fee) === 0 || sources.length === 0;
   const estimate = form.querySelector("#publication-estimate");
   estimate.innerHTML = tariff ? `<div><span>Стоимость размещения</span><strong>${rubles(tariff.fee)}</strong></div>
-    <div><span>Остаток после размещения</span><strong>${rubles(tariff.remaining)}</strong></div>` : "";
+    ${Number(tariff.fee) > 0 ? `<div><span>Источник</span><strong>${safe(source?.label || "Недоступен")}</strong></div>` : ""}
+    <div><span>Остаток в источнике</span><strong>${rubles(source?.remaining)}</strong></div>` : "";
   const submit = form.querySelector("[type=submit]");
+  submit.disabled = !tariff?.available || !source;
   submit.textContent = tariff && Number(tariff.fee) > 0 ? `Опубликовать · списать ${rubles(tariff.fee)}` : "Опубликовать";
 }
 
@@ -1299,7 +1451,7 @@ async function submitPublication(form) {
   const sequence = drawerSequence;
   const account = currentAccount?.id;
   const result = await request(path(`/listings/${encodeURIComponent(quote.itemId)}/publication`), {
-    method: "POST", body: { token: quote.token, tariffId: tariff.id, confirm: true },
+    method: "POST", body: { token: quote.token, tariffId: tariff.id, providerId: form.elements.providerId.value || "LOCAL", confirm: true },
   });
   if (sequence !== drawerSequence || account !== currentAccount?.id) return;
   publicationQuote = null;
@@ -1901,7 +2053,7 @@ function listingLink(slug) {
 
 document.addEventListener("change", (event) => {
   const target = event.target;
-  if (target.matches?.('#listing-publish-form [name="tariff"]')) updatePublicationEstimate();
+  if (target.matches?.('#listing-publish-form [name="tariff"], #listing-publish-form [name="providerId"]')) updatePublicationEstimate();
   if (target.closest?.("#profit-form")) updateProfitCalculator();
   if (target.matches?.('#listing-create-form [name="images"]')) {
     const photos = [...target.files];
@@ -1927,6 +2079,10 @@ document.addEventListener("click", (event) => {
   const { action, value } = target.dataset;
   if (action === "boot") boot();
   if (action === "nav") go(value);
+  if (action === "moreMenu") moreMenu();
+  if (action === "moreNav") { drawer.close(); go(value); }
+  if (action === "homePeriod") { homePeriod = value; loadHomeReport(); }
+  if (action === "homeReportRetry") loadHomeReport();
   if (action === "reload") refreshScreen();
   if (action === "balance") balanceDrawer();
   if (action === "profitCalculator") { drawerSequence += 1; showProfitCalculator(); }
@@ -2023,6 +2179,8 @@ document.addEventListener("click", (event) => {
     render();
   }
   if (action === "plugin") pluginDrawer(value);
+  if (action === "pluginDefaults") pluginDefaults(value);
+  if (action === "universalSummary") universalSummary();
   if (action === "togglePlugin" || action === "toggleNotification") flip(target, value, action);
   if (action === "closeDrawer") drawer.close();
 });
