@@ -436,3 +436,18 @@ svg{display:block}
 .profit-breakdown{margin-bottom:0}
 @media(max-width:750px){.bottom-nav{grid-template-columns:repeat(6,minmax(0,1fr))}.bottom-nav .nav-button{font-size:8px}.analytics-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.analytics-chart{gap:3px}.analytics-panel{padding:12px}.analytics-bar small{font-size:8px}}
 @media(max-width:360px){.profit-fields{gap:8px}.profit-fields .field{font-size:11px}.analytics-chart{gap:2px}.analytics-bar small{font-size:7px}}
+
+/* Compact topbar refresh, with actual request feedback. */
+.top-refresh{height:40px;min-width:125px;flex:none;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 12px;border:1px solid #466247;border-radius:14px;background:linear-gradient(145deg,#243826,#17231a);color:var(--jade);font-size:12px;font-weight:800;white-space:nowrap;transition:background .18s,border-color .18s,transform .18s,color .18s}
+.top-refresh:hover:not(:disabled){background:#2e4530;border-color:#6b9361;color:var(--lime)}
+.top-refresh:active:not(:disabled){transform:scale(.96)}
+.refresh-symbol{display:grid;place-items:center;width:22px;height:22px;flex:none}
+.refresh-symbol .icon{width:19px;height:19px;stroke-width:1.85}
+.top-refresh[data-state=loading]{opacity:1;cursor:wait;user-select:none;border-color:#607f4d;color:var(--lime)}
+.top-refresh[data-state=loading] .refresh-symbol .icon{animation:refresh-spin .9s linear infinite}
+.top-refresh[data-state=ok]{color:var(--lime);border-color:#597945;background:#243a27}
+.top-refresh[data-state=partial],.top-refresh[data-state=error]{color:var(--amber);border-color:#6a5736;background:#31291c}
+@keyframes refresh-spin{to{transform:rotate(360deg)}}
+@media(max-width:750px){.top-refresh{height:35px;width:35px;min-width:35px;padding:0;border-radius:50%;gap:0}.top-refresh .refresh-label{display:none}.refresh-symbol .icon{width:18px;height:18px}}
+@media(max-width:470px){.top-refresh{width:32px;min-width:32px;height:35px;border-radius:12px}}
+@media(prefers-reduced-motion:reduce){.top-refresh[data-state=loading] .refresh-symbol .icon{animation:none!important}}

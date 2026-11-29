@@ -76,6 +76,8 @@ let chatError = null;
 let replyDraft = "";
 let toastTimer = 0;
 let latestBalance = null;
+let refreshState = "idle";
+let refreshResetTimer = 0;
 let payoutOptions = null;
 let editedListing = null;
 let listingWizard = null;
@@ -179,6 +181,55 @@ function button(label, action, { value = "", glyph = "", variant = "" } = {}) {
 
 function iconButton(label, action, glyph, className = "") {
   return `<button type="button" class="icon-button ${className}" data-action="${action}" aria-label="${safe(label)}" title="${safe(label)}">${icon(glyph)}</button>`;
+}
+
+const refreshStates = {
+  idle: { glyph: "refresh", label: "Обновить", hint: "Обновить экран" },
+  loading: { glyph: "refresh", label: "Обновляем", hint: "Идёт обновление экрана" },
+  ok: { glyph: "check", label: "Готово", hint: "Экран обновлён" },
+  partial: { glyph: "info", label: "Частично", hint: "Часть данных недоступна" },
+  error: { glyph: "info", label: "Повторить", hint: "Не удалось обновить экран" },
+};
+
+function refreshContent() {
+  const view = refreshStates[refreshState];
+  return `<span class="refresh-symbol">${icon(view.glyph)}</span><span class="refresh-label">${view.label}</span>`;
+}
+
+function refreshButton() {
+  const view = refreshStates[refreshState];
+  return `<button type="button" class="top-refresh" data-action="reload" data-state="${refreshState}" aria-label="${view.hint}" title="${view.hint}"
+    aria-busy="${refreshState === "loading"}" ${refreshState === "loading" ? "disabled" : ""}>${refreshContent()}</button>`;
+}
+
+function setRefreshState(state) {
+  clearTimeout(refreshResetTimer);
+  refreshState = Object.hasOwn(refreshStates, state) ? state : "idle";
+  const view = refreshStates[refreshState];
+  const control = desk.querySelector(".top-refresh");
+  if (control) {
+    control.dataset.state = refreshState;
+    control.setAttribute("aria-label", view.hint);
+    control.setAttribute("title", view.hint);
+    control.setAttribute("aria-busy", String(refreshState === "loading"));
+    control.disabled = refreshState === "loading";
+    control.innerHTML = refreshContent();
+  }
+  if (["ok", "partial", "error"].includes(refreshState)) {
+    refreshResetTimer = setTimeout(() => setRefreshState("idle"), 2800);
+  }
+}
+
+async function refreshScreen() {
+  if (refreshState === "loading") return;
+  setRefreshState("loading");
+  try {
+    const result = tab === "chats" && currentChat
+      ? await openChat(currentChat, { mark: false }) : await loadPanel();
+    setRefreshState(result || "idle");
+  } catch {
+    setRefreshState("error");
+  }
 }
 
 function hero(section, label = "", action = "") {
@@ -496,7 +547,7 @@ function render() {
     <div class="shell"><main class="workspace">
       <div class="topbar">${brand()}<span class="topbar-label">Панель продавца</span><div class="top-actions">
       ${currentAccount ? `<button class="account-pill balance-pill" data-action="balance" aria-label="Баланс" title="Баланс">${icon("wallet")}<span>${latestBalance === null ? "Баланс" : rubles(latestBalance.available)}</span></button>` : ""}
-      ${iconButton("Обновить экран", "reload", "refresh")}
+      ${refreshButton()}
       <button class="account-pill" data-action="selectDrawer" title="Выбрать аккаунт">${avatar(accountName)}
         <span class="account-name">${safe(currentAccount ? `@${accountName}` : accountName)}</span>${icon("down")}</button>
       </div></div><div class="content ${tab === "chats" ? `chats-content ${currentChat ? "in-thread" : ""}` : ""}">
@@ -540,33 +591,39 @@ async function loadPanel({ fresh = false } = {}) {
   panelError = null;
   if (fresh) panel = null;
   render();
+  let outcome = "ok";
   try {
     const result = await request(panelUrl());
-    if (sequence !== panelSequence) return;
+    if (sequence !== panelSequence) return null;
     panel = result;
+    if (result.partial) outcome = "partial";
     if (tab === "overview") latestBalance = result.balanceDetails || null;
   } catch (error) {
-    if (sequence !== panelSequence) return;
+    if (sequence !== panelSequence) return null;
     panel = null;
     panelError = error.message;
+    outcome = "error";
   }
   render();
+  return outcome;
 }
 
 async function boot() {
   if (!initData) {
     launch("Запустите Emerald Desk кнопкой «Панель продавца» в Telegram-боте.", false);
-    return;
+    return "error";
   }
   try {
     const result = await request("/api/bootstrap");
     bootstrap = result;
     currentAccount = result.accounts.find((account) => account.id === result.activeAccountId);
     latestBalance = null;
-    if (currentAccount) await loadPanel({ fresh: true });
-    else render();
+    if (currentAccount) return await loadPanel({ fresh: true });
+    render();
+    return "ok";
   } catch (error) {
     launch(error.message, true);
+    return "error";
   }
 }
 
@@ -635,7 +692,7 @@ async function openChat(id, { mark = true } = {}) {
   render();
   try {
     const result = await request(threadUrl());
-    if (sequence !== threadSequence) return;
+    if (sequence !== threadSequence) return null;
     chatHistory = { ...result, items: [...result.items].reverse() };
     render();
     scrollThread();
@@ -648,11 +705,13 @@ async function openChat(id, { mark = true } = {}) {
         listRow?.querySelector(".unread")?.remove();
       }).catch(() => {});
     }
+    return "ok";
   } catch (error) {
-    if (sequence !== threadSequence) return;
+    if (sequence !== threadSequence) return null;
     chatError = error.message;
     if (chatHistory) notify(chatError, true);
     render();
+    return "error";
   }
 }
 
@@ -1868,10 +1927,7 @@ document.addEventListener("click", (event) => {
   const { action, value } = target.dataset;
   if (action === "boot") boot();
   if (action === "nav") go(value);
-  if (action === "reload") {
-    if (tab === "chats" && currentChat) openChat(currentChat, { mark: false });
-    else loadPanel();
-  }
+  if (action === "reload") refreshScreen();
   if (action === "balance") balanceDrawer();
   if (action === "profitCalculator") { drawerSequence += 1; showProfitCalculator(); }
   if (action === "profitLot") openProfitCosts("lot", value);
@@ -1944,7 +2000,7 @@ document.addEventListener("click", (event) => {
     openChat(value);
   }
   if (action === "chat") openChat(value);
-  if (action === "refreshChat") openChat(currentChat, { mark: false });
+  if (action === "refreshChat" && currentChat) refreshScreen();
   if (action === "chatBack") {
     closeThread();
     render();
