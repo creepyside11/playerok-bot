@@ -12,6 +12,7 @@ const illustrations = {
   analytics: ["Аналитика", "Аналитика прибыли", "chart"],
   plugins: ["Плагины", "Плагины", "plug"],
   accounts: ["Аккаунты", "Аккаунты", "user"],
+  crm: ["Клиенты", "CRM покупателей", "user"],
 };
 const drawings = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -60,6 +61,7 @@ const day = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" })
 let bootstrap = null;
 let currentAccount = null;
 let tab = "overview";
+let crmQuery = "", crmSort = "recent", crmFilter = "all", crmPage = 0;
 let panel = null;
 let panelError = null;
 let panelSequence = 0;
@@ -175,7 +177,7 @@ function nav(mobile = false) {
     const entries = [["overview", "Главная", "home"], ["chats", "Чаты", "chat"], ["sales", "Продажи", "bag"],
       ["analytics", "Аналитика", "chart"], ["more", "Ещё", "dots"]];
     return entries.map(([key, name, glyph]) => {
-      const active = key === tab || key === "more" && ["accounts", "plugins"].includes(tab);
+      const active = key === tab || key === "more" && ["accounts", "plugins", "crm"].includes(tab);
       return `<button class="nav-button" data-action="${key === "more" ? "moreMenu" : "nav"}" data-value="${key}" aria-current="${active ? "page" : "false"}">
       ${icon(glyph)}<span>${name}</span></button>`;
     }).join("");
@@ -241,6 +243,14 @@ async function refreshScreen() {
   if (refreshState === "loading") return;
   setRefreshState("loading");
   try {
+    if (tab === "crm") {
+      const account = currentAccount?.id;
+      const synced = await request(path("/crm/sync"),{method:"POST"});
+      if (account!==currentAccount?.id || tab!=="crm") {setRefreshState("idle");return;}
+      await loadPanel();
+      setRefreshState(synced.syncError ? "error" : synced.partial ? "partial" : "ok");
+      return;
+    }
     const result = tab === "chats" && currentChat
       ? await openChat(currentChat, { mark: false }) : await loadPanel();
     setRefreshState(result || "idle");
@@ -384,6 +394,7 @@ function moreMenu() {
     return;
   }
   showDrawer("Ещё", `<div class="quick-list">
+    ${quick("CRM покупателей", "История покупок и заметки", "user", "moreNav", "crm")}
     ${quick("Плагины", "Управление и настройки", "plug", "moreNav", "plugins")}
     ${quick("Аккаунты", "Магазины и уведомления", "user", "moreNav", "accounts")}
     ${quick("Калькулятор прибыли", "Цена и комиссии", "calc", "profitCalculator")}
@@ -622,7 +633,80 @@ function accounts() {
     </div>`;
 }
 
-const pages = { overview, chats, sales, analytics, plugins, accounts };
+function crm() {
+  const controls = `<form class="crm-search" id="crm-search-form"><label class="field">Поиск покупателя
+    <input name="q" type="search" maxlength="120" placeholder="Имя покупателя" value="${safe(crmQuery)}"></label>
+    <button type="submit" class="button primary">${icon("search")} Найти</button></form>
+    <div class="crm-filter">${tabs([["all","Все"],["repeat","Повторные"],["active","В работе"],["vip","VIP"]],crmFilter,"crmFilter","Фильтры клиентов")}</div>
+    <div class="crm-filter">${tabs([["recent","Последние"],["turnover","Оборот"],["orders","Сделки"]],crmSort,"crmSort","Сортировка")}</div>`;
+  return `${hero("crm","Все покупатели вашего магазина",button("Обновить CRM","crmSync",{glyph:"refresh",variant:"primary"}))}
+    ${panel ? `<div class="metrics crm-metrics">${metric("Покупатели", count(panel.summary.buyers),"user")}
+       ${metric("Повторные",count(panel.summary.repeat),"check")}${metric("Оборот",rubles(panel.summary.turnover),"wallet")}</div>
+       <small class="crm-sync-info">${panel.lastSync ? "Синхронизация: "+safe(dateTime(panel.lastSync,true)) : "Данные ещё не синхронизированы"}</small>
+       ${panel.partial || panel.syncError ? `<div class="sync-info">${safe(panel.syncError || "При каждом обновлении импортируются последние 240 сделок, ранее сохранённая история остаётся.")}</div>` : ""}
+       ${controls}<div class="panel">${panel.items.length ? panel.items.map(c=>`<button class="row-button crm-row" data-action="crmCustomer" data-value="${safe(c.id)}:0">
+          ${avatar(c.username,c.avatar)}<span class="row-text"><strong>${c.vip ? '<span class="crm-vip">★</span> ' : ""}${safe(c.username)}</strong>
+          <small>${count(c.orders)} сделок · ${c.completed>=2 ? "Повторный" : "Покупатель"}${c.active ? " · "+count(c.active)+" в работе" : ""}</small></span>
+          <span class="row-right"><strong>${rubles(c.turnover)}</strong><small>Оборот</small></span>${icon("right","caret")}</button>`).join("") :
+          placeholder("Покупатели не найдены","Измените фильтр или обновите историю сделок.","user")}</div>
+       ${panel.pages>1 ? `<div class="crm-pagination">${panel.page>0 ? button("Назад","crmPage",{value:panel.page-1,glyph:"back"}) : ""}
+       <small>Страница ${count(panel.page+1)} из ${count(panel.pages)}</small>${panel.page+1<panel.pages ? button("Далее","crmPage",{value:panel.page+1,glyph:"right"}) : ""}</div>` : ""}
+       <small class="payout-note">CRM показывает сохранённую историю. Обновление импортирует до 240 последних сделок. Оборот подтверждённых сделок — не чистая прибыль.</small>` : controls + pending()}`;
+}
+
+async function crmSync() {
+  if (!currentAccount || tab!=="crm") return;
+  const account = currentAccount.id;
+  try {
+    const result = await request(path("/crm/sync"),{method:"POST"});
+    if (currentAccount?.id!==account || tab!=="crm") return;
+    crmPage=0;
+    await loadPanel({fresh:true});
+    notify(result.syncError || "CRM обновлена",Boolean(result.syncError));
+  } catch(error) {notify(error.message,true);}
+}
+
+function showCrmCustomer(c) {
+  showDrawer("Карточка покупателя", `<div class="crm-profile">${avatar(c.username,c.avatar)}
+    <div><h3>${c.vip ? "★ " : ""}${safe(c.username)}</h3><small>${c.completed>=2 ? "Повторный покупатель" : "Клиент магазина"}</small></div></div>
+    <div class="metrics crm-metrics">${metric("Сделок",count(c.orders),"bag")}${metric("Завершено",count(c.completed),"check")}${metric("Оборот",rubles(c.turnover),"wallet")}</div>
+    <div class="detail-rows"><div><span>В работе</span><strong>${count(c.active)}</strong></div><div><span>Возвраты</span><strong>${count(c.refunded)}</strong></div>
+      <div><span>Последняя сделка</span><strong>${c.lastDeal ? safe(dateTime(c.lastDeal,true)) : "—"}</strong></div></div>
+    ${c.chatId ? button("Перейти в чат","crmChat",{value:c.chatId,glyph:"chat",variant:"primary"}) : ""}
+    <section class="seller-subsection"><h3>Заметка продавца</h3><form id="crm-note-form" data-id="${safe(c.id)}">
+      <label class="field"><textarea name="note" rows="4" maxlength="1000" placeholder="Запишите важные детали о клиенте">${safe(c.note)}</textarea></label>
+      <label class="field inline"><span>VIP-покупатель</span><input name="vip" type="checkbox" ${c.vip ? "checked" : ""}></label>
+      <p class="payout-note">Заметки видны только владельцу магазина. Не записывайте пароли, коды и платёжные данные.</p>
+      <p class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Сохранить</button></form></section>
+    <section class="seller-subsection"><h3>История сделок</h3><div class="panel">${c.history.length ? c.history.map(d=>`<div class="row-button">
+       <span class="row-text"><strong>${safe(d.title)}</strong><small>${d.time ? safe(dateTime(d.time,true)) : "Дата неизвестна"}</small></span>
+       <span class="row-right"><strong>${rubles(d.amount)}</strong>${status(d.status)}</span></div>`).join("") : placeholder("История пуста","","bag")}</div>
+       ${c.pages>1 ? `<div class="crm-pagination">${c.page>0 ? button("Назад","crmCustomer",{value:c.id+":"+(c.page-1),glyph:"back"}) : ""}<small>${count(c.page+1)} / ${count(c.pages)}</small>${c.page+1<c.pages ? button("Далее","crmCustomer",{value:c.id+":"+(c.page+1),glyph:"right"}) : ""}</div>`:""}
+       ${c.unpriced ? `<p class="payout-note">Без известной цены: ${count(c.unpriced)} завершённых сделок.</p>` : ""}</section>`);
+}
+
+async function crmCustomer(value) {
+  const [id,page="0"]=String(value).split(":");
+  const account=currentAccount?.id, seq=++drawerSequence;
+  showDrawer("Карточка покупателя",skeleton());
+  try {
+    const c=await request(path(`/crm/${encodeURIComponent(id)}?page=${encodeURIComponent(page)}`));
+    if (seq===drawerSequence && account===currentAccount?.id) showCrmCustomer(c);
+  } catch(error) {
+    if(seq===drawerSequence && account===currentAccount?.id) showDrawer("Карточка покупателя",placeholder("Не удалось открыть",error.message,"info",button("Повторить","crmCustomer",{value})));
+  }
+}
+
+async function saveCrmNote(form) {
+  const seq=drawerSequence, account=currentAccount?.id;
+  const c=await request(path(`/crm/${encodeURIComponent(form.dataset.id)}`),{method:"PATCH",body:{note:form.elements.note.value,vip:form.elements.vip.checked}});
+  if(seq!==drawerSequence || account!==currentAccount?.id)return;
+  showCrmCustomer(c);
+  if(tab==="crm")await loadPanel();
+  notify("Карточка сохранена");
+}
+
+const pages = { overview, chats, sales, analytics, plugins, accounts, crm };
 
 function updateFilters() {
   const query = filterText.trim().toLocaleLowerCase("ru");
@@ -675,6 +759,7 @@ function listPath() {
 }
 
 function panelUrl(next = null) {
+  if (tab === "crm") return path("/crm?"+new URLSearchParams({q:crmQuery,sort:crmSort,filter:crmFilter,page:crmPage}));
   const [section, name, value] = listPath();
   const query = new URLSearchParams();
   if (value) query.set(name, value);
@@ -744,6 +829,7 @@ function go(section) {
   tab = currentAccount ? section : "overview";
   filterText = "";
   analyticsVisible = 15;
+  if(section==="crm"){crmQuery="";crmSort="recent";crmFilter="all";crmPage=0;}
   window.scrollTo(0, 0);
   if (currentAccount) loadPanel({ fresh: true });
   else render();
@@ -2097,6 +2183,12 @@ document.addEventListener("click", (event) => {
   if (action === "nav") go(value);
   if (action === "moreMenu") moreMenu();
   if (action === "moreNav") { drawer.close(); go(value); }
+  if (action === "crmFilter") {crmFilter=value;crmPage=0;loadPanel({fresh:true});}
+  if (action === "crmSort") {crmSort=value;crmPage=0;loadPanel({fresh:true});}
+  if (action === "crmPage") {crmPage=Number(value)||0;loadPanel({fresh:true});}
+  if (action === "crmSync") {target.disabled=true;crmSync().finally(()=>{target.disabled=false;});}
+  if (action === "crmCustomer") crmCustomer(value);
+  if (action === "crmChat") {drawer.close();openChat(value);}
   if (action === "homePeriod") { homePeriod = value; loadHomeReport(); }
   if (action === "homeReportRetry") loadHomeReport();
   if (action === "reload") refreshScreen();
@@ -2218,6 +2310,8 @@ document.addEventListener("submit", async (event) => {
   if (!submit || submit.disabled) return;
   submit.disabled = true;
   try {
+    if (form.id === "crm-search-form") {crmQuery=form.elements.q.value.trim();crmPage=0;await loadPanel({fresh:true});}
+    if (form.id === "crm-note-form") await saveCrmNote(form);
     if (form.id === "payout-form") await submitPayout(form);
     if (form.id === "profit-form") await saveProfitCosts(form);
     if (form.id === "smm-bind-form") await smmBind(form);

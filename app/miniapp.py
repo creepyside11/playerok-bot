@@ -28,6 +28,7 @@ from .profit_analytics import (
     ProfitAnalytics, ProfitError, format_units, money_from_api, read_costs,
 )
 from .config import Settings
+from .customer_crm import CustomerCRM, CrmError
 from .item_delivery import BUYER_MESSAGE_ERROR, ListingFieldsUnavailable, listing_comment_update, valid_buyer_message
 from .item_publication import (
     PublicationChanged, PublicationUnconfirmed, amount, can_publish, confirm_publication,
@@ -419,6 +420,7 @@ class MiniApp:
         self.telegram_plugins = TelegramPluginSettings(db, plugins)
         self.autosmm = AutoSmmPanel(db, getattr(gateway, "cipher", None))
         self.profit_analytics = ProfitAnalytics(db)
+        self.customer_crm = CustomerCRM(db)
         self.withdrawal_locks: dict[str, asyncio.Lock] = {}
         self.withdrawal_cooldowns: dict[str, float] = {}
         self.listing_locks: dict[str, asyncio.Lock] = {}
@@ -725,6 +727,44 @@ class MiniApp:
         client = await self.gateway.get_client(account)
         page = await client.get_deals(direction=ItemDealDirections.OUT, count=PAGE_SIZE, after_cursor=cursor(request))
         return web.json_response(paginate(page, "deals", deal_json))
+
+    @staticmethod
+    def crm_page(request: web.Request) -> int:
+        page = request.query.get("page", "0")
+        if not re.fullmatch(r"[0-9]{1,6}", page) or int(page) > 100000:
+            raise web.HTTPBadRequest(reason="Некорректная страница.")
+        return int(page)
+
+    async def crm_list(self, request: web.Request) -> web.Response:
+        account = await self.account(request)
+        try:
+            result = await self.customer_crm.list(account.id, q=request.query.get("q", ""),
+                sort=request.query.get("sort", "recent"), filter_=request.query.get("filter", "all"),
+                page=self.crm_page(request))
+            if not result["lastSync"]:
+                await self.customer_crm.ensure_loaded(account, self.gateway)
+                result = await self.customer_crm.list(account.id, q=request.query.get("q", ""),
+                    sort=request.query.get("sort", "recent"), filter_=request.query.get("filter", "all"),
+                    page=self.crm_page(request))
+            return web.json_response(result)
+        except CrmError as exc:
+            raise web.HTTPBadRequest(reason=str(exc)) from exc
+
+    async def crm_sync(self, request: web.Request) -> web.Response:
+        account = await self.account(request)
+        return web.json_response(await self.customer_crm.sync(account, self.gateway))
+
+    async def crm_customer(self, request: web.Request) -> web.Response:
+        account = await self.account(request)
+        buyer_id = int(request.match_info["buyer_id"])
+        try:
+            if request.method == "PATCH":
+                return web.json_response(await self.customer_crm.update(account.id, buyer_id, await read_json(request)))
+            return web.json_response(await self.customer_crm.detail(account.id, buyer_id, self.crm_page(request)))
+        except LookupError as exc:
+            raise web.HTTPNotFound(reason="Покупатель не найден.") from exc
+        except CrmError as exc:
+            raise web.HTTPBadRequest(reason=str(exc)) from exc
 
     async def listings(self, request: web.Request) -> web.Response:
         account = await self.account(request)
@@ -1130,6 +1170,10 @@ class MiniApp:
             ("POST", "/chats/{chat_id}/reply", self.reply),
             ("POST", "/chats/{chat_id}/read", self.read_chat),
             ("GET", "/deals", self.deals),
+            ("GET", "/crm", self.crm_list),
+            ("POST", "/crm/sync", self.crm_sync),
+            ("GET", r"/crm/{buyer_id:\d{1,10}}", self.crm_customer),
+            ("PATCH", r"/crm/{buyer_id:\d{1,10}}", self.crm_customer),
             ("GET", "/analytics", self.analytics),
             ("GET", r"/analytics/costs/{scope:lot|deal}/{resource_id}", self.analytics_cost),
             ("PATCH", r"/analytics/costs/{scope:lot|deal}/{resource_id}", self.analytics_cost),

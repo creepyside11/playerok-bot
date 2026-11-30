@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError
 
 from playerokapi.enums import ChatTypes, ItemDealDirections
 from .keyboards import main_menu
+from .customer_crm import CustomerCRM, CrmError
 from .bot_access import operator_ids
 from .models import DEFAULT_SETTINGS, PlayerokAccount, TelegramUser
 from .profit_analytics import ProfitAnalytics, ProfitError, estimate, format_units, read_costs
@@ -161,6 +162,11 @@ class Calculator(StatesGroup):
     input = State()
 
 
+class CRMInput(StatesGroup):
+    search = State()
+    note = State()
+
+
 COMMANDS = [
     BotCommand(command="start", description="Открыть панель продавца"),
     BotCommand(command="menu", description="Главное меню"),
@@ -169,6 +175,7 @@ COMMANDS = [
     BotCommand(command="balance", description="Баланс и вывод"),
     BotCommand(command="profile", description="Сводка профиля"),
     BotCommand(command="orders", description="Последние сделки"),
+    BotCommand(command="crm", description="CRM покупателей"),
     BotCommand(command="help", description="Как пользоваться"),
     BotCommand(command="cancel", description="Отменить текущий ввод"),
 ]
@@ -194,6 +201,7 @@ def parse_calculator(text: str) -> tuple[int, dict[str, int]]:
 def create_dashboard_router(db: Any, gateway: Any, plugins: Any) -> Router:
     router = Router(name="seller-dashboard")
     analytics = ProfitAnalytics(db)
+    crm = CustomerCRM(db)
     requests = asyncio.Semaphore(8)
     # Only successful read results are cached per owned account and short-lived.
     cache: dict[tuple[str, str], tuple[float, Any]] = {}
@@ -271,9 +279,10 @@ def create_dashboard_router(db: Any, gateway: Any, plugins: Any) -> Router:
         await call.answer()
         await present(call, Screen("⚙️ Инструменты", "Дополнительные разделы", [
             Table(("Раздел", "Назначение"), [("Аккаунты", "Выбор магазина"), ("Уведомления", "События"),
-                    ("Плагины", "Настройки модулей"), ("Помощь", "Команды и справка")])
+                    ("Плагины", "Настройки модулей"), ("Клиенты", "CRM покупателей"), ("Помощь", "Команды и справка")])
         ]), keyboard([btn("Аккаунты", "menu:accounts"), btn("Уведомления", "menu:notifications")],
                      [btn("Плагины", "menu:plugins"), btn("Помощь", "dash:help")],
+                     [btn("CRM покупателей", "crm:home", "primary")],
                      [btn("Автовыдача", "menu:delivery"), btn("Автоответчик", "menu:autoreply")],
                      [btn("Автоподтверждение", "menu:autoconfirm"), btn("Управление ИИ", "menu:ai_manager")], back()))
 
@@ -528,6 +537,178 @@ def create_dashboard_router(db: Any, gateway: Any, plugins: Any) -> Router:
             account.settings = record.settings
         await call.answer("Сохранено")
         await notifications_screen(call, account)
+
+    async def crm_context(state: FSMContext, account: PlayerokAccount) -> dict[str, Any]:
+        data = (await state.get_data()).get("crm", {})
+        if data.get("account") != str(account.id):
+            data = {"account": str(account.id), "q": "", "filter": "all", "sort": "recent"}
+            await state.update_data(crm=data)
+        return data
+
+    async def crm_list_screen(event: Message | CallbackQuery, state: FSMContext, page: int = 0) -> None:
+        account = await owned(event)
+        if not account:
+            return
+        ctx = await crm_context(state, account)
+        try:
+            await crm.ensure_loaded(account, gateway)
+            data = await crm.list(account.id, q=ctx["q"], sort=ctx["sort"], filter_=ctx["filter"], page=page)
+        except Exception:
+            await present(event, error_screen("CRM покупателей", account), keyboard([btn("Повторить","crm:home","primary")],back()))
+            return
+        summary = data["summary"]
+        subtitle = f"@{clean(account.username,40)} · {summary['buyers']} клиентов · {summary['repeat']} повторных"
+        if ctx["q"]:
+            subtitle += f" · Поиск: {clean(ctx['q'],30)}"
+        title = Screen("👥 CRM покупателей", subtitle, [
+            Table(("Клиент","Сделок","Оборот"), [
+                (("★ " if c["vip"] else "") + clean(c["username"],23), c["orders"], money(c["turnover"]))
+                for c in data["items"]]),
+        ], ("Сохранённая история; обновление до 240 последних сделок. Оборот по цене лота. " +
+            ("Выборка ограничена последними 240 сделками при каждом обновлении. " if data["partial"] else "") +
+            (data["syncError"] or ("Обновлено: " + data["lastSync"][:16].replace("T"," ") + " UTC" if data["lastSync"] else "Нет данных."))))
+        keys = [[btn(("★ " if c["vip"] else "")+clean(c["username"],30), f"crm:customer:{c['id']}:0")] for c in data["items"]]
+        nav = []
+        if data["page"] > 0: nav.append(btn("‹", f"crm:list:{data['page']-1}"))
+        nav.append(InlineKeyboardButton(text=f"{data['page']+1}/{data['pages']}", disabled=DisabledButton()))
+        if data["page"]+1<data["pages"]: nav.append(btn("›",f"crm:list:{data['page']+1}"))
+        filters = [btn(label, f"crm:filter:{key}", "primary" if ctx["filter"] == key else None)
+                   for key,label in (("all","Все"),("repeat","Повторные"),("active","В работе"),("vip","VIP"))]
+        sorts = [btn(label, f"crm:sort:{key}", "primary" if ctx["sort"]==key else None)
+                 for key,label in (("recent","Последние"),("turnover","Оборот"),("orders","Заказы"))]
+        await present(event,title,keyboard(filters[:2],filters[2:],sorts,*keys,nav,
+                [btn("Поиск","crm:search"),btn("Обновить","crm:sync","success")],
+                *([[btn("Сбросить поиск","crm:reset")]] if ctx["q"] else []),back()))
+
+    @router.message(Command("crm"))
+    async def crm_command(message: Message, state: FSMContext) -> None:
+        await state.clear()
+        await crm_list_screen(message,state)
+
+    @router.callback_query(F.data == "crm:home")
+    async def crm_home(call: CallbackQuery,state: FSMContext) -> None:
+        await state.clear()
+        await call.answer("Загружаю CRM…")
+        await crm_list_screen(call,state)
+
+    @router.callback_query(F.data.startswith("crm:list:"))
+    async def crm_page(call: CallbackQuery,state: FSMContext) -> None:
+        page = call.data.rsplit(":",1)[-1]
+        await state.set_state(None)
+        await call.answer()
+        await crm_list_screen(call,state,int(page) if page.isdigit() and len(page)<6 else 0)
+
+    @router.callback_query(F.data.startswith("crm:filter:") | F.data.startswith("crm:sort:") | (F.data=="crm:reset"))
+    async def crm_filter(call: CallbackQuery,state: FSMContext) -> None:
+        await state.set_state(None)
+        await call.answer()
+        account=await owned(call)
+        if not account:return
+        ctx=await crm_context(state,account)
+        parts=call.data.split(":")
+        if parts[1]=="reset": ctx["q"]=""
+        elif len(parts)==3 and parts[1]=="filter" and parts[2] in {"all","repeat","active","vip"}:ctx["filter"]=parts[2]
+        elif len(parts)==3 and parts[1]=="sort" and parts[2] in {"recent","turnover","orders"}:ctx["sort"]=parts[2]
+        await state.update_data(crm=ctx)
+        await crm_list_screen(call,state)
+
+    @router.callback_query(F.data == "crm:sync")
+    async def crm_sync(call: CallbackQuery,state: FSMContext) -> None:
+        await state.set_state(None)
+        await call.answer("Обновляю сделки…")
+        account=await owned(call)
+        if not account:return
+        await crm.sync(account,gateway)
+        await crm_list_screen(call,state)
+
+    @router.callback_query(F.data == "crm:search")
+    async def crm_search(call: CallbackQuery,state: FSMContext) -> None:
+        await call.answer()
+        account=await owned(call)
+        if not account:return
+        await crm_context(state,account)
+        await state.set_state(CRMInput.search)
+        await present(call,Screen("Поиск покупателя","Введите часть имени покупателя.",[], "До 120 символов"),
+                      keyboard([btn("Отмена","crm:list:0")],back()))
+
+    @router.message(CRMInput.search,F.text,~F.text.startswith("/"))
+    async def crm_search_input(message: Message,state: FSMContext) -> None:
+        account=await owned(message)
+        if not account:return
+        if len(message.text)>120:
+            await message.answer("Имя не длиннее 120 символов.");return
+        ctx=await crm_context(state,account)
+        ctx["q"]=message.text.strip()
+        await state.update_data(crm=ctx)
+        await state.set_state(None)
+        await crm_list_screen(message,state)
+
+    async def crm_customer_screen(event: Message | CallbackQuery, account: PlayerokAccount, buyer_id: int, page: int=0) -> None:
+        try: c=await crm.detail(account.id,buyer_id,page)
+        except LookupError:
+            await present(event,Screen("Покупатель не найден","Проверьте выбранный аккаунт.",[]),keyboard([btn("К клиентам","crm:list:0")],back()))
+            return
+        note=c["note"] or "Нет заметки"
+        tables=[Table(("Показатель","Значение"),[("Всего сделок",c["orders"]),("Завершено",c["completed"]),
+                  ("В работе",c["active"]),("Возвраты",c["refunded"]),("Оборот",money(c["turnover"])),
+                  ("Последняя сделка",(c["lastDeal"] or "—")[:10])]),
+                Table(("Товар","Цена","Статус"),[(clean(d["title"],25),money(d["amount"]),status_name(d["status"])) for d in c["history"]],"История"),
+                Table(("Заметка продавца",),[(note[i:i+90],) for i in range(0,len(note),90)])]
+        keys=[[btn("Заметка","crm:note:"+str(buyer_id)),btn("Убрать VIP" if c["vip"] else "Отметить VIP",f"crm:vip:{buyer_id}","success" if c["vip"] else None)]]
+        nav=[]
+        if c["page"]>0:nav.append(btn("‹",f"crm:customer:{buyer_id}:{c['page']-1}"))
+        nav.append(InlineKeyboardButton(text=f"{c['page']+1}/{c['pages']}",disabled=DisabledButton()))
+        if c["page"]+1<c["pages"]:nav.append(btn("›",f"crm:customer:{buyer_id}:{c['page']+1}"))
+        keys.append(nav)
+        if c["chatId"] and len(f"chat:open:{c['chatId']}".encode())<=64:keys.append([btn("Открыть чат",f"chat:open:{c['chatId']}")])
+        await present(event,Screen(("★ " if c["vip"] else "👤 ")+clean(c["username"],50),
+            "Повторный покупатель" if c["completed"]>=2 else "Карточка покупателя",tables,
+            f"Оборот подтверждённых сделок. Без известной цены: {c['unpriced']}."),keyboard(*keys,[btn("‹ К клиентам","crm:list:0")],back()))
+
+    @router.callback_query(F.data.startswith("crm:customer:"))
+    async def crm_customer(call: CallbackQuery,state: FSMContext) -> None:
+        parts=call.data.split(":")
+        if len(parts)!=4 or not all(x.isdigit() and len(x)<=10 for x in parts[2:]):
+            await call.answer("Некорректная карточка.");return
+        await state.set_state(None)
+        await call.answer()
+        account=await owned(call)
+        if account:await crm_customer_screen(call,account,int(parts[2]),min(100000,int(parts[3])))
+
+    @router.callback_query(F.data.startswith("crm:vip:") | F.data.startswith("crm:note:"))
+    async def crm_action(call:CallbackQuery,state:FSMContext) -> None:
+        parts=call.data.split(":")
+        if len(parts)!=3 or not parts[2].isdigit() or len(parts[2])>10:
+            await call.answer("Некорректная карточка.");return
+        await call.answer()
+        account=await owned(call)
+        if not account:return
+        buyer_id=int(parts[2])
+        try:c=await crm.detail(account.id,buyer_id)
+        except LookupError:
+            await crm_customer_screen(call,account,buyer_id);return
+        if parts[1]=="vip":
+            await crm.update(account.id,buyer_id,{"vip":not c["vip"]})
+            await crm_customer_screen(call,account,buyer_id);return
+        await state.update_data(crm_target={"account":str(account.id),"buyer":buyer_id})
+        await state.set_state(CRMInput.note)
+        await present(call,Screen("Заметка о покупателе",clean(c["username"]),[],
+            "Введите заметку до 1000 символов. Отправьте «-» для удаления. Не записывайте пароли, коды и платёжные данные."),
+            keyboard([btn("Отмена",f"crm:customer:{buyer_id}:0")],back()))
+
+    @router.message(CRMInput.note,F.text,~F.text.startswith("/"))
+    async def crm_note_input(message: Message,state:FSMContext) -> None:
+        account=await owned(message)
+        if not account:return
+        target=(await state.get_data()).get("crm_target",{})
+        if target.get("account")!=str(account.id):
+            await state.clear();await message.answer("Аккаунт изменился. Откройте /crm заново.");return
+        try:
+            await crm.update(account.id,target["buyer"],{"note":"" if message.text.strip()=="-" else message.text})
+        except (CrmError,LookupError) as exc:
+            await message.answer(str(exc));return
+        await state.set_state(None)
+        await crm_customer_screen(message,account,target["buyer"])
 
     async def calc_prompt(event: Message | CallbackQuery, state: FSMContext) -> None:
         await state.set_state(Calculator.input)
