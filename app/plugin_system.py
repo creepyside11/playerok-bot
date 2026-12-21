@@ -12,7 +12,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .models import PlayerokAccount, PluginState
@@ -383,6 +383,11 @@ class PluginManager:
                     enabled=False, config=plugin.defaults(),
                 )
                 session.add(row)
+            if enabled is True and not row.enabled and plugin.id == "paind_tokens":
+                from .paind_tokens import PaindRule, now
+                await session.execute(update(PaindRule).where(
+                    PaindRule.account_id == account_id, PaindRule.enabled.is_(True)
+                ).values(bound_at=now()))
             if enabled is not None:
                 row.enabled = enabled
                 row.enabled_explicit = True
@@ -431,9 +436,24 @@ class PluginManager:
     async def dispatch_schedule(self, account: PlayerokAccount, client: Any, bot: Any) -> None:
         await self._dispatch("on_schedule", account, client, bot)
 
+    async def _paind_claimed(self, account: PlayerokAccount, deal: Any) -> bool:
+        from .paind_tokens import PaindReceipt, ident
+        did = ident(getattr(deal, "id", None))
+        if not did:
+            return False
+        async with self.db() as session:
+            return (await session.get(PaindReceipt, (account.id, did))) is not None
+
     async def _dispatch(self, hook_name: str, account: PlayerokAccount, client: Any, bot: Any, *args: Any) -> bool:
         handled = False
-        for plugin in self.ordered():
+        ordered = self.ordered()
+        delivery_hook = hook_name in ("on_deal", "on_deal_changed")
+        if delivery_hook:
+            # Paind's exact, account-scoped binding reserves delivery for this deal.
+            ordered = sorted(ordered, key=lambda spec: spec.id != "paind_tokens")
+            if "paind_tokens" not in self.plugins and args and await self._paind_claimed(account, args[0]):
+                return True
+        for plugin in ordered:
             hook = getattr(plugin.module, hook_name, None)
             deal_fallback = False
             # Also check alternative names from contract:
@@ -461,6 +481,8 @@ class PluginManager:
                 continue
             enabled, config = await self.resolved_state(account.id, plugin)
             if not enabled:
+                if delivery_hook and plugin.id == "paind_tokens" and args and await self._paind_claimed(account, args[0]):
+                    return True
                 continue
             ctx = PluginContext(account, client, bot, self.db, config, self.telethon, self.external_api, self.cipher)
             try:
@@ -469,6 +491,8 @@ class PluginManager:
                     result = await hook(*call_args)
                 else:
                     result = await asyncio.to_thread(hook, *call_args)
+                if plugin.id == "paind_tokens" and hook_name in ("on_deal", "on_deal_changed") and result is True:
+                    return True
                 handled |= result is True
             except Exception:
                 logger.exception("Plugin %s failed", plugin.id)

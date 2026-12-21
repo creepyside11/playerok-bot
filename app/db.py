@@ -78,6 +78,7 @@ async def init_db(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         # Импортируем все модели перед create_all, чтобы создались все таблицы
         from . import accounts_manager, emerald_promo_manager, gmail_accounts_manager, telegram_accounts_manager, roblox_vc_manager, supercell_manager, kosell_manager, autosmm_manager, profit_analytics, customer_crm  # noqa: F401
+        from . import paind_tokens  # noqa: F401
         await conn.run_sync(Base.metadata.create_all)
 
         # Auto-migrate: добавляем недостающие колонки в существующие БД.

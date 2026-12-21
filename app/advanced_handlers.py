@@ -1712,6 +1712,8 @@ async def plugin_view(call: CallbackQuery) -> None:
         rows.insert(1, [InlineKeyboardButton(text="🎙️ Панель Roblox Voice Chat", callback_data="roblox_vc:open")])
     elif plugin.id == "kosell_seller":
         rows.insert(1, [InlineKeyboardButton(text="🚀 Панель KOSell Аренды", callback_data="kosell:open")])
+    elif plugin.id == "paind_tokens":
+        rows.insert(1, [InlineKeyboardButton(text="✦ Панель Paind Tokens", callback_data="pdt:open")])
     elif plugin.id == "autosmm":
         rows.insert(1, [InlineKeyboardButton(text="⚡ Панель AutoSMM Накрутки", callback_data="autosmm:open")])
     elif plugin.id == "bot_hosting":

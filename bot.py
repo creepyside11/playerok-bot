@@ -26,6 +26,7 @@ from app.accounts_ui import router as universal_accounts_router
 from app.bot_store_ui import router as bot_store_router
 from app.kosell_ui import router as kosell_router
 from app.autosmm_ui import router as autosmm_router
+from app.paind_tokens_ui import router as paind_tokens_router
 from app.handlers import Services, configure_handlers
 from app.withdrawal_ui import router as withdrawal_router
 from app.miniapp import start_miniapp
@@ -76,6 +77,7 @@ async def main() -> None:
     dispatcher.include_router(bot_store_router)
     dispatcher.include_router(kosell_router)
     dispatcher.include_router(autosmm_router)
+    dispatcher.include_router(paind_tokens_router)
     from app.ai_manager_ui import router as ai_manager_router, set_plugin_manager as set_ai_plugin_manager
     set_ai_plugin_manager(plugin_manager)
     dispatcher.include_router(ai_manager_router)
