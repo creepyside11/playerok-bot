@@ -1,0 +1,4 @@
+:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif;background:var(--tg-theme-bg-color,Canvas);color:var(--tg-theme-text-color,CanvasText)}
+body{margin:0}main{max-width:28rem;margin:clamp(1.5rem,10vh,5rem) auto;padding:0 1.25rem}h1{margin:.2em 0;letter-spacing:-.03em}small,label{font-weight:650}label{display:block;margin-bottom:.3rem}
+input,button{box-sizing:border-box;width:100%;min-height:44px;font:inherit;border:1px solid GrayText;border-radius:12px;padding:.65rem .8rem;background:transparent;color:inherit}button{margin:.3rem 0;cursor:pointer}button[type=submit]{background:var(--tg-theme-button-color,#2360c7);color:var(--tg-theme-button-text-color,#fff);border:0}button:disabled,input:disabled{opacity:.55;cursor:default}
+#status:empty{display:none}#account{font-weight:600;overflow-wrap:anywhere;white-space:normal}

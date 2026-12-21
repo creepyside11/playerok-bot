@@ -42,7 +42,7 @@ async def setup(tmp_path, monkeypatch):
         session.add(paind.PaindRule(account_id=seller.id, lot_id="lot-1", lot_title="Paind", tokens=60_000_000, bound_at=paind.now()-timedelta(days=1), enabled=True, auto_sent=True))
         await session.commit()
     fake = NS(create=AsyncMock(return_value=("key-1", "fixture-key-value123", 60_000_000)), topup=AsyncMock(return_value=120_000_000))
-    monkeypatch.setattr(paind, "gateway", lambda _: fake)
+    monkeypatch.setattr(paind, "gateway", AsyncMock(return_value=fake))
     orders = {}
     async def get_deal(key):
         return orders.get(key)

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paind Tokens · Подключение</title>
+<link rel="stylesheet" href="./assets/paind-connect.css">
+<script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+<script src="./assets/paind-connect.js" defer></script>
+</head><body><main>
+<small>✦ PAIND TOKENS</small>
+<h1>Подключение</h1>
+<p id="account">Проверяем аккаунт…</p>
+<p>Вставьте админ-токен Paind Tokens. Он не отправляется в чат Telegram.</p>
+<form id="connect" autocomplete="off">
+  <label for="secret">Админ-токен</label>
+  <input id="secret" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="512" required disabled>
+  <p id="status" role="status" aria-live="polite"></p>
+  <button id="save" type="submit" disabled>Проверить и сохранить</button>
+  <button id="restart" type="button" hidden>Начать заново</button>
+  <button id="close" type="button">Закрыть</button>
+</form>
+</main></body></html>

@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import html
-import json
 import logging
-import os
 import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -120,12 +118,9 @@ class Gateway:
         return number(obj['balance'])
 
 
-def gateway(ctx):
-    try:
-        cfg = json.loads(os.environ['PAIND_PLAYEROK_ACCOUNTS'])[str(ctx.account.id)]
-        return Gateway(cfg['base_url'], cfg['admin_token'])
-    except Exception:
-        raise PaindError('Missing seller backend configuration') from None
+async def gateway(ctx):
+    from .paind_credentials import load_gateway
+    return await load_gateway(ctx)
 
 
 def _get_id(obj):
@@ -318,7 +313,7 @@ async def on_deal(ctx, short):
             return True
         # The authoritative native contract is one sold item per paid deal.
         # Never infer quantity from lot stock, price, name or buyer messages.
-        api = gateway(ctx)
+        api = await gateway(ctx)
         if not ctx.cipher:
             raise PaindError('No cipher')
         claim = await _reserve(ctx, did, bid, lid, cid, amount, created)

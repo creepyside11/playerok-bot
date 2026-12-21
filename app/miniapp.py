@@ -1150,16 +1150,45 @@ class MiniApp:
                 values.update({key: bool(notifications[key]) for key in values if key in notifications})
         return web.json_response(values)
 
+    @staticmethod
+    async def paind_connect_page(request: web.Request) -> web.FileResponse:
+        return web.FileResponse(STATIC_DIR / 'paind-connect.html')
+
+    async def paind_connect(self, request: web.Request) -> web.Response:
+        from . import paind_credentials as connect
+        account = await self.account(request)
+        if 'paind_tokens' not in self.plugins.plugins:
+            raise web.HTTPNotFound(reason='Плагин не установлен.')
+        if request.content_type != 'application/json' or (request.content_length or 0) > 4096:
+            raise web.HTTPBadRequest(reason='Некорректная форма подключения.')
+        body = await read_json(request)
+        owner = request[TELEGRAM_USER]['id']
+        action = body.get('action')
+        try:
+            if action == 'begin' and set(body) == {'action'}:
+                return web.json_response(await connect.begin_connect(self.db, account.id, owner))
+            if action == 'cancel' and set(body) == {'action', 'nonce'}:
+                await connect.cancel_connect(self.db, account.id, owner, body['nonce'])
+                return web.json_response({'ok': True})
+            if action == 'save' and set(body) == {'action', 'nonce', 'token'}:
+                await connect.save_token(self.db, self.plugins.cipher, account.id, owner, body['nonce'], body['token'])
+                return web.json_response({'ok': True})
+        except connect.ConnectError as exc:
+            return web.json_response({'error': str(exc)}, status=exc.status)
+        raise web.HTTPBadRequest(reason='Некорректная форма подключения.')
+
     def create_app(self) -> web.Application:
         app = web.Application(middlewares=[self.middleware], client_max_size=64 * 1024)
         app.on_response_prepare.append(self.prepare)
         app.router.add_get("/", self.index)
         app.router.add_get("/healthz", self.health)
+        app.router.add_get("/paind-connect", self.paind_connect_page)
         app.router.add_static("/assets/", STATIC_DIR / "assets")
         app.router.add_get("/api/bootstrap", self.bootstrap, name="bootstrap")
         base = "/api/accounts/{account_id}"
         for method, path, handler in (
             ("PATCH", "/active", self.select_account),
+            ("POST", "/paind-connect", self.paind_connect),
             ("GET", "/overview", self.overview),
             ("GET", "/balance", self.balance),
             ("GET", "/withdrawals", self.withdrawals),

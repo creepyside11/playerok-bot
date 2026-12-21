@@ -4,15 +4,17 @@ from __future__ import annotations
 import html
 import re
 import secrets
+from urllib.parse import urlencode
 
 from aiogram import F, Router
 from aiogram.enums import ChatType
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from .config import mini_app_url
 from .handlers import active_account, clip, edit, require_account, svc
 from .paind_tokens import PACK_LIMIT, PaindReceipt, PaindRule, ident, now
 from .plugin_system import PluginState
@@ -294,15 +296,16 @@ async def connection_info(call: CallbackQuery, state: FSMContext):
         return
     await state.clear()
     await call.answer()
-    await edit(
-        call,
-        f"⚙️ <b>Подключение Paind Tokens</b>\n\n"
-        f"Аккаунт Playerok: <b>{html.escape(account.username)}</b>\n"
-        f"UUID для настройки: <code>{account.id}</code>\n\n"
-        "Внесите этот UUID в PAIND_PLAYEROK_ACCOUNTS на хостинге. "
-        "<b>Не отправляйте ключ администратора в Telegram.</b>",
-        markup([bk("‹ Привязанные лоты", "pdt:open")]),
-    )
+    base = mini_app_url()
+    rows = []
+    if base:
+        url = f'{base.rstrip("/")}/paind-connect?{urlencode({"account": str(account.id)})}'
+        rows.append([InlineKeyboardButton(text='Подключить / заменить админ-токен', web_app=WebAppInfo(url=url))])
+    rows.append([bk('‹ Привязанные лоты', 'pdt:open')])
+    hint = ('Откройте защищённую форму и вставьте токен. Не отправляйте его сообщением в Telegram.' if base
+            else 'Защищённая форма отключена. Настройте Mini App или используйте секреты хостинга.')
+    await edit(call, f'⚙️ <b>Подключение Paind Tokens</b>\n\nАккаунт Playerok: <b>{html.escape(account.username)}</b>\n'
+                     f'UUID для настройки: <code>{account.id}</code>\n\n{hint}', markup(*rows))
 
 
 @router.callback_query(F.data == "pdt:checks")
