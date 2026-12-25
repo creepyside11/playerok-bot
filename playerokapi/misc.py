@@ -80,11 +80,11 @@ mutation publishItem($input: PublishItemInput!) {
 }"""
 
 DEAL_CORE_FIELDS = """
-  id status direction createdAt statusDescription commentFromBuyer
+  id status direction createdAt statusDescription commentFromBuyer hasProblem
   user { id username }
   chat { id }
   transaction { id status value }
-  item { __typename id slug name status price rawPrice user { id username } category { id slug name } }
+  item { __typename id slug name status price rawPrice isAutomated user { id username } category { id slug name } }
 """
 
 DEAL_READ_QUERIES = {

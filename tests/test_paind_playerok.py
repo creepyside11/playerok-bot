@@ -10,7 +10,7 @@ from app import paind_tokens_ui as ui
 from app.db import init_db, make_engine, make_session_factory
 from app.models import PlayerokAccount, TelegramUser
 from app.plugin_system import PluginManager
-from playerokapi.enums import ItemDealDirections, ItemDealStatuses
+from playerokapi.enums import ItemDealDirections, ItemDealStatuses, ItemStatuses
 
 
 class TestCipher:
@@ -173,12 +173,12 @@ async def test_native_dispatch_exclusive_without_breaking_other_lots(setup,tmp_p
 @pytest.mark.asyncio
 async def test_native_lot_picker_uses_authenticated_account(monkeypatch,setup):
     _, seller, _, *_ = setup
-    mock=NS(call=AsyncMock(return_value=NS(items=[NS(id="lot-1",name="Own"),NS(id="*",name="Wildcard")],page_info=None)))
+    mock=NS(call=AsyncMock(return_value=NS(items=[NS(id="lot-1",name="Own",status=ItemStatuses.APPROVED,price=99),NS(id="*",name="Wildcard",status=ItemStatuses.APPROVED)],page_info=None)))
     service=NS(gateway=NS(get_client=AsyncMock(return_value=mock)))
     monkeypatch.setattr(ui,"svc",lambda:service)
-    assert await ui.seller_lots(seller)==[("lot-1","Own")]
+    assert await ui.seller_lots(seller)==[("lot-1","Own","Активен","99 ₽")]
     service.gateway.get_client.assert_awaited_once_with(seller)
-    mock.call.assert_awaited_once_with("get_my_items",statuses=None,count=24,after_cursor=None)
+    mock.call.assert_awaited_once_with("get_my_items",statuses=list(ui.BINDABLE),count=24,after_cursor=None)
 
 
 @pytest.mark.asyncio

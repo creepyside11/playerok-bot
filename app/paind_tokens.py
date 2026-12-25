@@ -14,7 +14,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .models import Base
-from playerokapi.enums import ItemDealDirections, ItemDealStatuses
+from playerokapi.enums import ChatMessageEvents, ChatTypes, ItemDealDirections, ItemDealStatuses
 
 log = logging.getLogger(__name__)
 LIMIT = 2 ** 53 - 1
@@ -39,6 +39,23 @@ class PaindRule(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     auto_sent: Mapped[bool] = mapped_column(Boolean, default=True)
     bound_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class PaindRecoveryEpoch(Base):
+    """Start of opt-in recovery semantics. Never reconsider pre-upgrade sales."""
+    __tablename__ = 'paind_recovery_epochs'
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+_CHAT_RECOVERY = 'verified_chat_v1'
+
+
+async def init_recovery_epoch(conn):
+    dialect = conn.dialect.name
+    insert = {'sqlite': sqlite_insert, 'postgresql': pg_insert}[dialect]
+    await conn.execute(insert(PaindRecoveryEpoch).values(name=_CHAT_RECOVERY, started_at=now())
+                       .on_conflict_do_nothing(index_elements=['name']))
 
 
 class PaindWallet(Base):
@@ -252,6 +269,41 @@ async def _notice(ctx, did):
             await _state(ctx, did, 'marking_sent', 'delivered')
 
 
+async def _verified_missing_chat(ctx, short, full, seller, bid, owner):
+    # The worker may attach a chat from the sale list or from a chat event. Its
+    # ID alone is not delivery authority: read that PM under the same account.
+    cid = _get_id(getattr(short, 'chat', None))
+    did, lid = _get_id(full), _get_id(full.item)
+    if (not cid or not seller or not bid or bid == seller or owner != seller
+            or _get_id(short) != did or _get_id(getattr(short, 'item', None)) != lid
+            or getattr(short, 'direction', None) != ItemDealDirections.OUT
+            or getattr(short, 'status', None) not in (ItemDealStatuses.PAID, ItemDealStatuses.PENDING)
+            or getattr(short, 'has_problem', False) or getattr(short, 'is_automated', False)
+            or _get_id(getattr(short, 'user', None)) != bid
+            or getattr(full, 'has_problem', None) is not False):
+        return ''
+    flags = (getattr(full, 'is_automated', None), getattr(full.item, 'is_automated', None))
+    if (all(x is not False for x in flags) or any(x is True for x in flags)
+            or getattr(short.item, 'is_automated', False)):
+        return ''
+    async with ctx.db() as session:
+        epoch = await session.get(PaindRecoveryEpoch, _CHAT_RECOVERY)
+    if not epoch or not _fresh(getattr(full, 'created_at', None), epoch.started_at):
+        return ''
+    private = await ctx.client.call('get_chat', chat_id=cid)
+    members = [_get_id(u) for u in getattr(private, 'users', []) or []]
+    if (_get_id(private) != cid or getattr(private, 'type', None) != ChatTypes.PM
+            or len(members) != 2 or set(members) != {seller, bid}):
+        return ''
+    # Tie recipient to the specific order using API metadata, never chat text.
+    if not any(_get_id(d) == did for d in getattr(private, 'deals', []) or []):
+        message = getattr(private, 'last_message', None)
+        if (getattr(message, 'event', None) not in (ChatMessageEvents.ITEM_PAID, ChatMessageEvents.OFFICIAL_ITEM_PAID)
+                or _get_id(getattr(message, 'deal', None)) != did):
+            return ''
+    return cid
+
+
 async def on_deal(ctx, short):
     a, did = ctx.account.id, _get_id(short)
     if not did:
@@ -298,6 +350,8 @@ async def on_deal(ctx, short):
             return True
         owner = getattr(getattr(full.item, 'user', None), 'id', None)
         seller = ident(ctx.account.playerok_user_id)
+        if not cid and getattr(full, 'chat', None) is None:
+            cid = await _verified_missing_chat(ctx, short, full, seller, bid, owner)
         if not seller or not bid or bid == seller or not cid or (owner is not None and owner != seller):
             return True
         for obj, target in [('user', bid), ('chat', cid)]:
